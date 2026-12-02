@@ -497,10 +497,12 @@ def write(cfg, date, decisions, closed, reviews, weight_changes, pb_events, usag
             L += [f"  - {c['op']}：{c['rule']}（依据：{c['why']}）" for c in e["changes"]]
         elif e["type"] == "建议":
             L.append(f"- 修订建议（未生效）：{ROLE_CN[e['role']]} → playbooks/{e['role']}/proposals/{e['file']}")
+        elif e["type"] == "触发回滚线":
+            L.append(f"- ⚠️ 触发回滚线（待用户决定，未自动回滚）：{ROLE_CN[e['role']]} v{e['version']:03d}（修订前 {_f(e['base'], pct=True)}，修订后 {_f(e['post'], pct=True)}）")
         elif e["type"] == "回滚":
-            L.append(f"- 自动回滚：{ROLE_CN[e['role']]} v{e['from']:03d} → v{e['to']:03d}（修订前 {_f(e['base'], pct=True)}，修订后 {_f(e['post'], pct=True)}）")
+            L.append(f"- {'回滚（用户批准）' if e.get('approved') else '自动回滚'}：{ROLE_CN[e['role']]} v{e['from']:03d} → v{e['to']:03d}（修订前 {_f(e['base'], pct=True)}，修订后 {_f(e['post'], pct=True)}）")
         elif e["type"] == "保留":
-            L.append(f"- 观察期结束保留：{ROLE_CN[e['role']]} v{e['version']:03d}（{_f(e['base'], pct=True)} → {_f(e['post'], pct=True)}）")
+            L.append(f"- 观察期结束保留：{ROLE_CN[e['role']]} v{e['version']:03d}（{_f(e['base'], pct=True)} → {_f(e['post'], pct=True)}）" + (f"（{e['note']}）" if e.get("note") else ""))
         else:
             L.append(f"- {ROLE_CN[e['role']]}：{e['type']} {e.get('why', '')}")
     try:   # 立场解析健康（2026-11-02）：降级逐个点名；同角色连续两场降级单独告警。生成失败不阻断日报
