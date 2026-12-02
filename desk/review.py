@@ -144,19 +144,27 @@ def _scoped(xs: list[dict], scope) -> list[dict]:
 
 
 def evaluate_and_rollback(cfg) -> list[dict]:
+    """试行评估：窗口命中率低于基线 ≥ rollback_if_worse_pp 个百分点 → 触发回滚线。
+
+    2026-12-02 用户决定：触发回滚线只标记 + 出事件报告，不自动执行回滚；
+    回滚须经用户批准后由 execute_rollback 执行，用户决定保留则由 dismiss_rollback 结案。
+    待决期间 eval_status 保持 pending（观察期未结），避免叠加新修订/研究写入。
+    """
     L = cfg["learning"]
     if L.get("auto_edit_playbooks", False):
         mode = "edit"
     elif L.get("playbook_proposals", False):
         mode = "propose"   # L1：只写 playbooks/<role>/proposals/，不切换版本、不进观察期
     else:
-        return []          # 学习冻结（L1）：不评估、不回滚、不修订，不调用 LLM
+        return []          # 学习冻结（L1）：不评估、不修订，不调用 LLM
     events = []
     for r in ROLE_KEYS:
         m = roles.read_meta(r)
         cur = next((h for h in m["history"] if h["version"] == m["current"]), None)
         if cur is None or cur.get("eval_status") != "pending":
             continue
+        if cur.get("rollback_triggered"):
+            continue                       # 已触发回滚线、待用户决定，不重复报告
         # 自我迭代 v2：只用修订针对的环境（同行情、同币种）的样本评估；
         # 修订记录没有 env_scope（旧记录/无环境范围）时回退全局，并标注 eval_global。
         scope = cur.get("env_scope")
@@ -166,14 +174,12 @@ def evaluate_and_rollback(cfg) -> list[dict]:
         post = _hit(after[:L["eval_window_after_edit"]])
         base = cur.get("baseline_hit")
         if base is not None and post < base - L["rollback_if_worse_pp"] / 100:
-            prev = cur.get("previous") or 1
-            learned = roles.learned_section(roles.version_path(r, prev).read_text(encoding="utf-8"))
-            cur["eval_status"] = "rolled_back"; cur["post_hit"] = post
+            cur["rollback_triggered"] = True
+            cur["rollback_triggered_time"] = settings.now_str()
+            cur["rollback_triggered_n"] = len(after[:L["eval_window_after_edit"]])
+            cur["post_hit"] = post
             settings.write_json(roles.meta_path(r), m)
-            v = roles.save_new_version(r, learned, f"自动回滚：v{cur['version']:03d} 后 {len(after[:20])} 条命中率 {post:.0%} "
-                                       f"低于修订前 {base:.0%} 超过 {L['rollback_if_worse_pp']}pp", [], post, 0,
-                                       len(scoring.scores(r)), rollback_of=cur["version"])
-            ev = {"role": r, "type": "回滚", "from": cur["version"], "to": v, "base": base, "post": post}
+            ev = {"role": r, "type": "触发回滚线", "version": cur["version"], "base": base, "post": post}
         else:
             cur["eval_status"] = "kept"; cur["post_hit"] = post
             settings.write_json(roles.meta_path(r), m)
@@ -184,6 +190,54 @@ def evaluate_and_rollback(cfg) -> list[dict]:
         settings.append_jsonl(PB_LOG, ev)
         events.append(ev)
     return events
+
+
+def _flagged_entry(role: str):
+    """当前版本已触发回滚线且仍待用户决定 → (meta, entry)；否则 None。"""
+    m = roles.read_meta(role)
+    cur = next((h for h in m["history"] if h["version"] == m["current"]), None)
+    if cur is None or cur.get("eval_status") != "pending" or not cur.get("rollback_triggered"):
+        return None
+    return m, cur
+
+
+def execute_rollback(role: str, cfg) -> dict | None:
+    """用户批准后执行回滚：把上一版的经验规则恢复为新版本。未触发/已处理 → None。"""
+    found = _flagged_entry(role)
+    if found is None:
+        return None
+    m, cur = found
+    L = cfg["learning"]
+    base = cur.get("baseline_hit"); post = cur.get("post_hit")
+    n = cur.get("rollback_triggered_n") or L["eval_window_after_edit"]
+    prev = cur.get("previous") or 1
+    learned = roles.learned_section(roles.version_path(role, prev).read_text(encoding="utf-8"))
+    cur["eval_status"] = "rolled_back"
+    settings.write_json(roles.meta_path(role), m)
+    v = roles.save_new_version(role, learned, f"用户批准回滚：v{cur['version']:03d} 后 {n} 条命中率 {post:.0%} "
+                               f"低于修订前 {base:.0%} 超过 {L['rollback_if_worse_pp']}pp", [], post, 0,
+                               len(scoring.scores(role)), rollback_of=cur["version"])
+    ev = {"role": role, "type": "回滚", "from": cur["version"], "to": v, "base": base, "post": post,
+          "approved": True, "env_scope": cur.get("env_scope"), "eval_global": not bool(cur.get("env_scope")),
+          "time": settings.now_str()}
+    settings.append_jsonl(PB_LOG, ev)
+    return ev
+
+
+def dismiss_rollback(role: str) -> dict | None:
+    """用户决定保留已触发回滚线的版本：观察期按保留结案。未触发 → None。"""
+    found = _flagged_entry(role)
+    if found is None:
+        return None
+    m, cur = found
+    cur["eval_status"] = "kept"
+    settings.write_json(roles.meta_path(role), m)
+    ev = {"role": role, "type": "保留", "version": cur["version"], "base": cur.get("baseline_hit"),
+          "post": cur.get("post_hit"), "note": "触发回滚线后用户决定保留",
+          "env_scope": cur.get("env_scope"), "eval_global": not bool(cur.get("env_scope")),
+          "time": settings.now_str()}
+    settings.append_jsonl(PB_LOG, ev)
+    return ev
 
 
 def proposals_dir(role: str):
