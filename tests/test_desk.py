@@ -235,11 +235,17 @@ def test_playbook_rules_and_rollback(cfg, monkeypatch):
     # 观察期内不再修订
     add(5, False, "2099-07-01")
     assert not [e for e in review.maybe_edit_playbooks(cfg, None) if e["role"] == r and e["type"] == "修订"]
-    # 之后 20 条命中率大幅下降 → 自动回滚到 v001 的内容（生成 v003）
+    # 之后 20 条命中率大幅下降 → 只触发回滚线并标记，不自动执行（2026-12-02 用户决定）
     add(20, False, "2099-08-01")
     ev = review.evaluate_and_rollback(cfg)
     e = [e for e in ev if e["role"] == r][0]
-    assert e["type"] == "回滚"
+    assert e["type"] == "触发回滚线"
+    m = roles.read_meta(r)
+    assert m["current"] == 2 and m["history"][-1]["rollback_triggered"] is True
+    assert not roles.version_path(r, 3).exists()        # 未经批准不生成回滚版本
+    # 用户批准后才真正回滚到 v001 的内容（生成 v003）
+    ev = review.execute_rollback(r, cfg)
+    assert ev["type"] == "回滚" and ev["approved"] is True
     m = roles.read_meta(r)
     assert m["current"] == 3 and "暂无经验规则" in roles.current_text(r)
     assert roles.version_path(r, 2).exists()           # 旧版本保留
