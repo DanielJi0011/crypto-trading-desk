@@ -1,8 +1,10 @@
 """自我迭代 v2 第三层修正：手册修订的评估只用修订针对的环境（同行情、同币种）样本。
 
 - env_scope_of：由触发样本推出主导环境；
-- evaluate_and_rollback：有 env_scope → 只用该环境样本判定保留/回滚，
+- evaluate_and_rollback：有 env_scope → 只用该环境样本判定保留/触发回滚线，
   上涨市 BTC 的样本不能把下跌市 ETH 的规则判死；
+- 2026-12-02 用户决定：触发回滚线只标记 + 报告，不自动执行；
+  execute_rollback（批准后）才真正回滚，dismiss_rollback（决定保留）按保留结案；
 - 无 env_scope（旧记录）→ 回退全局评估，事件标注 eval_global=True；
 - maybe_edit_playbooks（edit 模式）：基线同样按环境算，env_scope 落进手册历史。离线。"""
 from desk import review, roles, settings
@@ -62,19 +64,69 @@ def test_eval_scoped_waits_for_enough_env_samples(monkeypatch):
     assert review.evaluate_and_rollback(_cfg(eval_window_after_edit=4)) == []   # 不拿别环境凑数
 
 
+def _prod_entry(**kw):
+    """生产形状的手册历史条目（键与 roles.save_new_version 落盘一致）。"""
+    e = {"version": 2, "time": "2026-01-01 00:00:00+0800", "reason": "依据打分与复盘修订",
+         "changes": [], "baseline_hit": 0.9, "baseline_n": 20, "scored_at_edit": 100,
+         "eval_status": "pending", "rollback_of": None, "env_scope": None, "previous": 1}
+    e.update(kw)
+    return e
+
+
 def test_eval_fallback_global_when_no_scope(monkeypatch, tmp_path):
-    entry = {"version": 2, "time": "2026-01-01 00:00:00+0800", "eval_status": "pending",
-             "baseline_hit": 0.9, "previous": 1}                               # 无 env_scope（旧记录）
+    entry = _prod_entry()                                                  # 无 env_scope（旧记录）
     scores = [_s("上涨", "BTC-USDT-SWAP", False) for _ in range(4)]
-    _setup_eval(monkeypatch, entry, scores)
-    vf = tmp_path / "v001.md"; vf.write_text("## 经验规则\n- 旧规则\n", encoding="utf-8")
-    monkeypatch.setattr(review.roles, "version_path", lambda role, v: vf)
+    meta = _setup_eval(monkeypatch, entry, scores)
     saved = {}
     monkeypatch.setattr(review.roles, "save_new_version",
                         lambda role, learned, *a, **k: saved.update(learned=learned) or 3)
     ev = review.evaluate_and_rollback(_cfg(eval_window_after_edit=4))
-    assert len(ev) == 1 and ev[0]["type"] == "回滚" and ev[0]["post"] == 0.0
+    # 2026-12-02 起：触发回滚线只标记 + 报告，不自动执行回滚
+    assert len(ev) == 1 and ev[0]["type"] == "触发回滚线" and ev[0]["post"] == 0.0
     assert ev[0]["eval_global"] is True and ev[0]["env_scope"] is None      # 回退全局且已标注
+    assert saved == {}                                                     # 没有生成回滚版本
+    assert meta["current"] == 2                                            # 当前版本不变
+    cur = meta["history"][0]
+    assert cur["eval_status"] == "pending" and cur["rollback_triggered"] is True and cur["post_hit"] == 0.0
+    assert review.evaluate_and_rollback(_cfg(eval_window_after_edit=4)) == []   # 待决期间不重复报告
+
+
+# ------------------------------------------------------------------ 回滚线待决：批准执行 / 决定保留
+def _flagged_meta():
+    entry = _prod_entry(rollback_triggered=True,
+                        rollback_triggered_time="2026-02-01 00:00:00+0800",
+                        rollback_triggered_n=4, post_hit=0.0)
+    return {"current": 2, "history": [entry]}
+
+
+def test_execute_rollback_after_user_approval(monkeypatch, tmp_path):
+    meta = _flagged_meta()
+    monkeypatch.setattr(review, "ROLE_KEYS", ["market"])
+    monkeypatch.setattr(review.roles, "read_meta", lambda role: meta)
+    monkeypatch.setattr(review.scoring, "scores", lambda role=None: [])
+    vf = tmp_path / "v001.md"; vf.write_text("## 经验规则\n- 旧规则\n", encoding="utf-8")
+    monkeypatch.setattr(review.roles, "version_path", lambda role, v: vf)
+    saved = {}
+
+    def _save(role, learned, reason, changes, baseline_hit, baseline_n, scored_at_edit,
+              rollback_of=None, env_scope=None):
+        saved.update(learned=learned, rollback_of=rollback_of)
+        return 3
+    monkeypatch.setattr(review.roles, "save_new_version", _save)
+    ev = review.execute_rollback("market", _cfg(eval_window_after_edit=4))
+    assert ev["type"] == "回滚" and ev["approved"] is True and ev["from"] == 2 and ev["to"] == 3
+    assert saved["rollback_of"] == 2 and "旧规则" in saved["learned"]
+    assert meta["history"][0]["eval_status"] == "rolled_back"
+    assert review.execute_rollback("market", _cfg(eval_window_after_edit=4)) is None   # 已处理，不重复
+
+
+def test_dismiss_rollback_keeps_version(monkeypatch):
+    meta = _flagged_meta()
+    monkeypatch.setattr(review.roles, "read_meta", lambda role: meta)
+    ev = review.dismiss_rollback("market")
+    assert ev["type"] == "保留" and ev["note"] == "触发回滚线后用户决定保留"
+    assert meta["history"][0]["eval_status"] == "kept" and meta["current"] == 2
+    assert review.dismiss_rollback("market") is None
 
 
 # ------------------------------------------------------------------ 修订：基线按环境算 + scope 落盘
