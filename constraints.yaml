@@ -136,10 +136,10 @@ constraints:
     owner: claude_design
     source: claude_design   # 用户 2026-11-11 令趋势判定改 LLM；近价带数值与门形态为 Muse 设计、经用户批准
   - id: H4_STRUCT
-    tier: soft
+    tier: advisory
     class: gate
     added: "2026-11-15"
-    basis: "4H 入场结构：做空触发价不得低于最近确认 4H 波段高点、做多镜像（validate §3.8）。2026-11-21 门收敛加突破保底：现价越过 20 日极值且同向时不拦（海龟式 failsafe，留痕 [H4_BREAKOUT_PASS]）。"
+    basis: "4H 入场结构：做空触发价不得低于最近确认 4H 波段高点、做多镜像（validate §3.8）。2026-11-21 门收敛加突破保底：现价越过 20 日极值且同向时不拦（海龟式 failsafe，留痕 [H4_BREAKOUT_PASS]）。2026-12-05 用户决定降为 advisory——硬门会把空单触发价钉死在波段高点上、替交易经理定价；此后只计算/披露/留痕，不再硬拦，入场点位归交易经理；config mode=block 可恢复硬拦（保留可逆性）。"
     config_ref: "manager.h4_entry_structure.enabled=true"
     retirement: "走门账裁决（见 gate_adjudication 预注册规则）"
     owner: claude_design

@@ -231,6 +231,7 @@ manager:
   # 波段数据缺失不拦。方向判定仍只用日线，4H 不进判定口径。整层仍受 trend_rule_enabled 总开关约束。
   h4_entry_structure:
     enabled: true                       # 开关：false=4H 波段只进特征表展示，不拦截任何下单
+    mode: advisory                      # 2026-12-05 用户决定：advisory=只计算/披露/留痕不硬拦（默认），入场点位归交易经理；block=恢复 2026-11-15 原硬拦
 
 # 止损止盈参考点位与同价位判定（desk/sizing.py）
 sizing:
