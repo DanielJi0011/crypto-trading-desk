@@ -226,9 +226,9 @@ manager:
     enabled: true                       # 开关：false=周线方向只进特征表展示，不拦截任何下单
     mode: advisory                      # 2026-11-21 门收敛（用户批准）：advisory=只计算/披露/留痕不硬拦（默认）；block=恢复逆周线硬拦
   # 4H 入场结构（2026-11-15 用户批准，desk/regime_judge.py）：周期框架定稿的一环——4H 只做入场触发
-  # 微调：代码按已收盘 4H K 线算最近确认波段高/低点，做空触发价不得低于波段高点、做多触发价不得
-  # 高于波段低点（validate §3.8 [H4_STRUCT]，作用域 open/pending/replace_pending；恰等于可过）；
-  # 波段数据缺失不拦。方向判定仍只用日线，4H 不进判定口径。整层仍受 trend_rule_enabled 总开关约束。
+  # 微调：代码按已收盘 4H K 线算最近确认波段高/低点并披露给交易经理（validate §3.8 [H4_STRUCT]，
+  # 作用域 open/pending/replace_pending）；2026-12-05 起默认 advisory 只提醒不拦截（见下方 mode），
+  # 波段数据缺失不提示。方向判定仍只用日线，4H 不进判定口径。整层仍受 trend_rule_enabled 总开关约束。
   h4_entry_structure:
     enabled: true                       # 开关：false=4H 波段只进特征表展示，不拦截任何下单
     mode: advisory                      # 2026-12-05 用户决定：advisory=只计算/披露/留痕不硬拦（默认），入场点位归交易经理；block=恢复 2026-11-15 原硬拦
@@ -354,7 +354,7 @@ constraint_tiers:
   ONE_POSITION_PER_COIN: hard
   DIRECTION: soft
   TREND_DIST: soft
-  H4_STRUCT: soft
+  H4_STRUCT: advisory
   TREND_OVERSOLD: soft
   WEEKLY_DIR: advisory
   PROPOSAL_MIN_SAMPLES: hard
