@@ -127,12 +127,12 @@ constraints:
     owner: user
     source: user
   - id: TREND_DIST
-    tier: soft
+    tier: advisory
     class: gate
     added: "2026-11-11"
-    basis: "趋势市近价护栏：判定生效时 pending 触发价距现价 ≤0.3×ATR14。2026-11-21 门收敛（用户批准）：与 4H 波段位冲突时 H4 优先、近价带单侧放宽到波段位并留痕。"
-    config_ref: "manager.trend_near_atr=0.3（validate §3.5）"
-    retirement: "走门账裁决（见 gate_adjudication 预注册规则）；0.3 这个数是全栈最经验性的参数，数据指控成立时第一个降级"
+    basis: "趋势市近价护栏：判定生效时 pending 触发价距现价 ≤0.3×ATR14。2026-11-21 门收敛（用户批准）：与 4H 波段位冲突时 H4 优先、近价带单侧放宽到波段位并留痕。2026-12-05 用户决定降为 advisory——门账实测（2026-11-22 以来 43 个决策）：近价门适用 33 次、交易经理原始提案 23 次落在带外、想要距离中位数 0.85×ATR 对上限 0.3×ATR，硬门实际在替交易经理定入场距离；此后只计算/披露/留痕，不再硬拦，入场距离归交易经理；config mode=block 可恢复硬拦（保留可逆性，含 H4 让位）。"
+    config_ref: "manager.trend_near_atr=0.3, manager.trend_dist_mode=advisory（validate §3.5）"
+    retirement: "走门账裁决（见 gate_adjudication 预注册规则）；硬拦已于 2026-12-05 按用户决定降级完成，是否彻底移除由用户决定（当前保留开关作回滚路径）"
     owner: claude_design
     source: claude_design   # 用户 2026-11-11 令趋势判定改 LLM；近价带数值与门形态为 Muse 设计、经用户批准
   - id: H4_STRUCT
@@ -145,12 +145,12 @@ constraints:
     owner: claude_design
     source: claude_design   # 周期框架一环，Muse 设计、用户 2026-11-15 批次批准；保底为 2026-11-21 收敛批准
   - id: TREND_OVERSOLD
-    tier: soft
+    tier: advisory
     class: gate
     added: "2026-11-11"
-    basis: "末段衰竭（late_exhaustion）降级：判定生效且阶段为末段衰竭时禁用现价 open、只许近价 pending 且 risk_scale≤0.5。判定 v3（2026-11-14）加肯定信号门：无闭集内衰竭信号时代码强制生效阶段降为 mid。2026-11-22 起超限由 reject 改 clamp（夹到上限放行，留痕）。"
-    config_ref: "manager.trend_oversold_risk_scale=0.5（validate §3.5）"
-    retirement: "走门账裁决（见 gate_adjudication 预注册规则）；降级本身的用户处置决定仍开放（Muse 建议保留）"
+    basis: "末段衰竭（late_exhaustion）降级：判定生效且阶段为末段衰竭时禁用现价 open、只许近价 pending 且 risk_scale≤0.5。判定 v3（2026-11-14）加肯定信号门：无闭集内衰竭信号时代码强制生效阶段降为 mid。2026-11-22 起超限由 reject 改 clamp（夹到上限放行，留痕）。2026-12-05 用户决定降为 advisory——门账实测（2026-11-22 以来 43 个决策）：降级仅生效 4 次、从未真拦下或夹小交易经理的提案；此后降级数值照常计算/披露，open 禁令与 risk_scale 上限不再硬拦/夹紧，末段仓位归交易经理；config mode=block 可恢复原硬拦（含 clamp）。降级标志本身不变，仍驱动移动止损/保本锁的末段资格（退出机制层，不在本门范围）。"
+    config_ref: "manager.trend_oversold_risk_scale=0.5, manager.trend_oversold_mode=advisory（validate §3.5）"
+    retirement: "走门账裁决（见 gate_adjudication 预注册规则）；硬拦部分已于 2026-12-05 按用户决定降级完成，是否彻底移除由用户决定（当前保留开关作回滚路径）"
     owner: claude_design
     source: claude_design   # 降级机制为 Muse 设计、经用户 2026-11-11/11-14 批准；判定改 LLM 本身是用户决定
 

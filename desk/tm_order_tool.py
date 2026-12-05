@@ -156,18 +156,36 @@ def validate(cfg, call: OrderToolCall, ctx: dict) -> list[str]:
     #      （方向与下单方向一致且强度 strong/moderate）时触发；判定失败/无趋势完全不触发。
     #      作用域 = 新入场 open/pending/replace_pending（keep_pending 沿用原单，不在此列）。
     #      2026-11-21 门收敛：近价带与 §3.8 波段位冲突时 H4 优先（近价带单侧放宽到波段位），让位放行留痕。
+    #      2026-12-05 用户决定：近价门（TREND_DIST）与末段衰竭降级（TREND_OVERSOLD）双双降为
+    #      advisory（默认）——数值照常计算披露，越线只往 _gate_notes 留痕、不返回 errs 拒绝，
+    #      入场距离与末段仓位归交易经理；mode=block 恢复原硬拦（近价含 H4 让位、降级含 open
+    #      禁令与 rs 上限）。mode 只认 regime 里 build_regime 写入的 cfg 代码计算值（trend_cfg），
+    #      与 §3.7/§3.8 同口径。注意：tr.downgrade 标志本身不变，§3.6/§3.6b 的移动止损/保本锁
+    #      末段资格逻辑照常读它（退出机制层，不在本节范围）。
     tr = ctx.get("trend") or {}
     if tr.get("enabled") and tr.get("active") and a in ("open", "pending", "replace_pending") and call.side == tr.get("side"):
         tc = tr.get("cfg") or {}
         atr, last = float(mk.get("atr14") or 0), float(mk["last"])
         rs = float(call.risk_scale if call.risk_scale is not None else 1.0)
         rs_cap = float(tc.get("oversold_risk_scale", 0.5))
+        dist_block = tc.get("dist_mode", "advisory") == "block"
+        os_block = tc.get("oversold_mode", "advisory") == "block"
         if tr.get("downgrade"):
             if a == "open":
-                errs.append("[TREND_OVERSOLD] 本场行情判定为末段衰竭（late_exhaustion）降级中：禁用现价 open，只许近价 pending"
-                            f"（触发价距现价≤{float(tc.get('near_atr', 0.3)):g}×ATR14），且 risk_scale≤{rs_cap:g}")
+                if os_block:
+                    errs.append("[TREND_OVERSOLD] 本场行情判定为末段衰竭（late_exhaustion）降级中：禁用现价 open，只许近价 pending"
+                                f"（触发价距现价≤{float(tc.get('near_atr', 0.3)):g}×ATR14），且 risk_scale≤{rs_cap:g}")
+                else:
+                    ctx.setdefault("_gate_notes", []).append(
+                        "[TREND_OVERSOLD] 本场末段衰竭（late_exhaustion）降级中，本单为现价 open："
+                        "咨询模式（advisory）不拦截，仅披露留痕（硬拦需 manager.trend_oversold_mode=block）")
             if rs > rs_cap + 1e-12:
-                errs.append(f"[TREND_OVERSOLD] 本场行情判定为末段衰竭（late_exhaustion）降级中：risk_scale={rs:g} 超过降级上限 {rs_cap:g}，请改小后重试")
+                if os_block:
+                    errs.append(f"[TREND_OVERSOLD] 本场行情判定为末段衰竭（late_exhaustion）降级中：risk_scale={rs:g} 超过降级上限 {rs_cap:g}，请改小后重试")
+                else:
+                    ctx.setdefault("_gate_notes", []).append(
+                        f"[TREND_OVERSOLD] 本场末段衰竭（late_exhaustion）降级中，本单 risk_scale={rs:g} 超过降级参考上限 "
+                        f"{rs_cap:g}：咨询模式（advisory）不拦截、不夹紧，仅披露留痕（硬拦需 manager.trend_oversold_mode=block）")
         if a in ("pending", "replace_pending") and atr > 0 and _num(call.trigger_px):
             cap = float(tc.get("near_atr", 0.3)) * atr
             trig = float(call.trigger_px)
@@ -175,18 +193,26 @@ def validate(cfg, call: OrderToolCall, ctx: dict) -> list[str]:
             # 入场门优先级（2026-11-21 门收敛，用户批准）：近价带边缘与 §3.8 的 4H 波段位冲突时
             # H4 优先——做空把近价上限放宽到波段高点、做多把下限放宽到波段低点（另一侧不变）。
             # 波段值只认 regime 里的代码计算值、且结构门启用时才让位；波段缺失/结构门关闭维持原带。
+            # 2026-12-05 起让位仅在近价门 block 模式下计算：advisory 时近价带本身不拒绝、带外
+            # 只留痕，让位无从谈起（不留死逻辑）。
             _h4 = (ctx.get("trend") or {}).get("h4") or {}
             _yield_to = None
-            if _h4.get("enabled"):
+            if dist_block and _h4.get("enabled"):
                 if call.side == "short" and _h4.get("swing_high") is not None and float(_h4["swing_high"]) > hi_b:
                     hi_b = _yield_to = float(_h4["swing_high"])
                 elif call.side == "long" and _h4.get("swing_low") is not None and float(_h4["swing_low"]) < lo_b:
                     lo_b = _yield_to = float(_h4["swing_low"])
             if trig < lo_b - 1e-9 or trig > hi_b + 1e-9:
-                errs.append(f"[TREND_DIST] 趋势市近价护栏（依本场 LLM 行情判定）：触发价 {trig:g} 距现价 {last:g} 为 {abs(trig - last):.6g}，"
-                            f"超过上限 {float(tc.get('near_atr', 0.3)):g}×ATR14={cap:.6g}；允许触发价范围 "
-                            f"{lo_b:.6g}~{hi_b:.6g}（gte 小反弹或 lte 跌破均可），请改近后重试，"
-                            "或改用 open 现价入场，不要改成 hold 绕过")
+                if dist_block:
+                    errs.append(f"[TREND_DIST] 趋势市近价护栏（依本场 LLM 行情判定）：触发价 {trig:g} 距现价 {last:g} 为 {abs(trig - last):.6g}，"
+                                f"超过上限 {float(tc.get('near_atr', 0.3)):g}×ATR14={cap:.6g}；允许触发价范围 "
+                                f"{lo_b:.6g}~{hi_b:.6g}（gte 小反弹或 lte 跌破均可），请改近后重试，"
+                                "或改用 open 现价入场，不要改成 hold 绕过")
+                else:
+                    ctx.setdefault("_gate_notes", []).append(
+                        f"[TREND_DIST] 触发价 {trig:g} 距现价 {last:g} 为 {abs(trig - last):.6g}，超过近价参考带 "
+                        f"{float(tc.get('near_atr', 0.3)):g}×ATR14={cap:.6g}（参考范围 {lo_b:.6g}~{hi_b:.6g}）："
+                        "咨询模式（advisory）不拦截，仅披露留痕（硬拦需 manager.trend_dist_mode=block）")
             elif _yield_to is not None and abs(trig - last) > cap + 1e-9:
                 # 触发价超出原近价带、靠 H4 让位才放行 → 留痕（经 to_decision 进决策记录）
                 ctx.setdefault("_gate_notes", []).append(
@@ -615,17 +641,25 @@ def instructions(ctx: dict, cfg=None) -> str:
                          "(omit it to reuse the current fixed take-profit as the plan). Do not combine a switch with new_tp; you may combine it with a tightening new_stop.")
     tr = ctx.get("trend") or {}
     if tr.get("enabled"):
-        _na = float((tr.get("cfg") or {}).get("near_atr", 0.3))
-        lines.append(f"In a trend session (per the 'Regime judgment (LLM)' section), follow the trend execution rules: open or a near-price pending; near-price means trigger within <={_na:g}xATR14 of spot.")
-        lines.append(f"In a trend session, a pending trigger farther than {_na:g}xATR14 from spot will be rejected with the allowed range: move it closer and retry; do not switch to hold to bypass. "
-                     "Exception: when the band edge conflicts with the 4H swing bound, the band extends to the swing level (H4 takes precedence over the near-price band).")
+        _tcfg = tr.get("cfg") or {}
+        _na = float(_tcfg.get("near_atr", 0.3))
+        _dist_block = _tcfg.get("dist_mode", "advisory") == "block"
+        if _dist_block:
+            lines.append(f"In a trend session (per the 'Regime judgment (LLM)' section), follow the trend execution rules: open or a near-price pending; near-price means trigger within <={_na:g}xATR14 of spot.")
+            lines.append(f"In a trend session, a pending trigger farther than {_na:g}xATR14 from spot will be rejected with the allowed range: move it closer and retry; do not switch to hold to bypass. "
+                         "Exception: when the band edge conflicts with the 4H swing bound, the band extends to the swing level (H4 takes precedence over the near-price band).")
+        else:
+            lines.append(f"In a trend session (per the 'Regime judgment (LLM)' section), the near-price band is ADVISORY reference only ([TREND_DIST]): "
+                         f"near-price means trigger within <={_na:g}xATR14 of spot, but a farther trigger will NOT be rejected — entry distance is your decision; "
+                         "if you place beyond the band, note the distance in the rationale.")
         if tr.get("active"):
             _j = tr.get("judge") or {}
             _atr, _last = float(ctx["mk"].get("atr14") or 0), float(ctx["mk"]["last"])
             _cap = _na * _atr
+            _range_label = "allowed near-price trigger range" if _dist_block else "reference near-price band (advisory)"
             lines.append(f"Regime judgment for this coin (LLM): {'short' if tr.get('side') == 'short' else 'long'} trend active "
                          f"(strength {_j.get('strength')}, stage {_j.get('stage')}), late-exhaustion downgrade={'yes' if tr.get('downgrade') else 'no'}; spot {_last:g}, "
-                         f"allowed near-price trigger range {_last - _cap:.6g}~{_last + _cap:.6g}.")
+                         f"{_range_label} {_last - _cap:.6g}~{_last + _cap:.6g}.")
         elif tr.get("failed"):
             lines.append("Regime judgment failed for this coin: trend rules NOT active; use the regular rules.")
         _wk = tr.get("weekly") or {}

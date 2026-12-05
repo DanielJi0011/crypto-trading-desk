@@ -14,8 +14,8 @@
 - 幂等：门账以 decision_id 为键、评分以 (decision_id, gate) 为键，重复运行不双记
   （照 demo_ws_seen 的防重入口径）。
 - 版本快照：每行记 config_hash + judge_std + 当日门参数实值（near_atr / oversold_rs_cap /
-  weekly_mode / h4 开关）+ tiers（读 constraints.yaml，读不到用内置副本）——没有版本快照，
-  攒下的样本会跨着几套规则没法裁决。
+  dist_mode / oversold_mode / weekly_mode / h4 开关）+ tiers（读 constraints.yaml，读不到用
+  内置副本）——没有版本快照，攒下的样本会跨着几套规则没法裁决。
 - 判定 raw/effective 双记：judge.stage_raw（模型原值）与 stage（代码门后的生效值）都入账，
   末段降级的反事实才对得上口径。
 - 评分只引用 scores.jsonl 的记录键（scoring_source），不建第二套真相。
@@ -32,8 +32,8 @@ LEDGER = settings.STATE / "ledger" / "gate_ledger.jsonl"
 REVIEWS = settings.STATE / "ledger" / "gate_reviews.jsonl"
 
 GATES = ("DIRECTION", "TREND_DIST", "H4_STRUCT", "TREND_OVERSOLD", "WEEKLY_DIR")
-_FALLBACK_TIERS = {"DIRECTION": "soft", "TREND_DIST": "soft", "H4_STRUCT": "advisory",
-                   "TREND_OVERSOLD": "soft", "WEEKLY_DIR": "advisory"}
+_FALLBACK_TIERS = {"DIRECTION": "soft", "TREND_DIST": "advisory", "H4_STRUCT": "advisory",
+                   "TREND_OVERSOLD": "advisory", "WEEKLY_DIR": "advisory"}
 ORDER_ACTS = ("open", "add", "pending", "replace_pending", "keep_pending")
 _GEOM_ERR_TAGS = ("[STOP_SIDE]", "[STOP_MAX]", "[TP_SIDE]", "[RR]")
 _REGIME_EN = {"上涨": "up", "下跌": "down", "震荡": "range"}
@@ -136,7 +136,8 @@ def evaluate_gates(cfg, call, ctx) -> tuple[list[dict], list[str], dict]:
     active = bool(tr.get("active")) and side == tr.get("side")
     tc = tr.get("cfg") or {}
 
-    # TREND_DIST（§3.5 近价带）：带宽取生产配置值与 mk 的 ATR（与 validate 同源输入）
+    # TREND_DIST（§3.5 近价带）：带宽取生产配置值与 mk 的 ATR（与 validate 同源输入）；
+    # advisory 模式（2026-12-05 起默认）记 advisory 不算拦，与 WEEKLY_DIR/H4_STRUCT 同口径
     if not trend_on:
         gates.append({"id": "TREND_DIST", "state": "na", "bind": False})
     elif not (active and a in ("pending", "replace_pending") and _num(call.trigger_px)
@@ -148,12 +149,17 @@ def evaluate_gates(cfg, call, ctx) -> tuple[list[dict], list[str], dict]:
         trig = float(call.trigger_px)
         lo_b, hi_b = last - cap, last + cap
         if trig < lo_b - 1e-9 or trig > hi_b + 1e-9:
-            yielded = any("TREND_DIST" in n and "H4_STRUCT" in n for n in notes)
-            gates.append({"id": "TREND_DIST", "state": "would_block",
-                          "bind": any(e.startswith("[TREND_DIST]") for e in errs),
-                          "bound": {"lo": round(lo_b, 6), "hi": round(hi_b, 6)}, "probe": trig,
-                          "excess_atr": round((abs(trig - last) - cap) / atr, 4) if atr > 0 else None,
-                          **({"yielded_to": "H4_STRUCT"} if yielded else {})})
+            if tc.get("dist_mode", "advisory") != "block":
+                gates.append({"id": "TREND_DIST", "state": "advisory", "bind": False,
+                              "bound": {"lo": round(lo_b, 6), "hi": round(hi_b, 6)}, "probe": trig,
+                              "excess_atr": round((abs(trig - last) - cap) / atr, 4) if atr > 0 else None})
+            else:
+                yielded = any("TREND_DIST" in n and "H4_STRUCT" in n for n in notes)
+                gates.append({"id": "TREND_DIST", "state": "would_block",
+                              "bind": any(e.startswith("[TREND_DIST]") for e in errs),
+                              "bound": {"lo": round(lo_b, 6), "hi": round(hi_b, 6)}, "probe": trig,
+                              "excess_atr": round((abs(trig - last) - cap) / atr, 4) if atr > 0 else None,
+                              **({"yielded_to": "H4_STRUCT"} if yielded else {})})
         else:
             gates.append({"id": "TREND_DIST", "state": "pass", "bind": False,
                           "bound": {"lo": round(lo_b, 6), "hi": round(hi_b, 6)}, "probe": trig})
@@ -187,8 +193,20 @@ def evaluate_gates(cfg, call, ctx) -> tuple[list[dict], list[str], dict]:
 
     # TREND_OVERSOLD（§3.5 降级）：open 禁令 = would_block；rs 超限 = clamp（2026-11-22 起）
     # 作用域与 validate §3.5 严格一致：open/pending/replace_pending（add/keep 不在降级作用域）
+    # advisory 模式（2026-12-05 起默认）记 advisory 不算拦：open 不禁、rs 超限不夹，与
+    # WEEKLY_DIR/H4_STRUCT 同口径；block 模式恢复 would_block/clamp 原记账。
     if not trend_on or not active or not tr.get("downgrade") or a not in ("open", "pending", "replace_pending"):
         gates.append({"id": "TREND_OVERSOLD", "state": "na", "bind": False})
+    elif tc.get("oversold_mode", "advisory") != "block":
+        if a == "open":
+            gates.append({"id": "TREND_OVERSOLD", "state": "advisory", "bind": False, "note": "open_in_downgrade"})
+        else:
+            cap = float(tc.get("oversold_risk_scale", 0.5))
+            rs = float(call.risk_scale if call.risk_scale is not None else 1.0)
+            if rs > cap + 1e-12:
+                gates.append({"id": "TREND_OVERSOLD", "state": "advisory", "bind": False, "from": rs, "cap": cap})
+            else:
+                gates.append({"id": "TREND_OVERSOLD", "state": "pass", "bind": False})
     elif a == "open":
         gates.append({"id": "TREND_OVERSOLD", "state": "would_block", "bind": True, "note": "open_banned"})
     else:
@@ -273,6 +291,7 @@ def _record(cfg, rec, tctx, tool_res, regime) -> dict | None:
            "regime_label": regime_label,
            "gate_cfg": {"trend_enabled": bool(regime.get("enabled")),
                         "near_atr": tc.get("near_atr"), "oversold_rs_cap": tc.get("oversold_risk_scale"),
+                        "dist_mode": tc.get("dist_mode"), "oversold_mode": tc.get("oversold_mode"),
                         "weekly_mode": wk.get("mode"), "weekly_enabled": bool(wk.get("enabled")),
                         "h4_enabled": bool(h4.get("enabled"))},
            "tiers": _tiers(),
