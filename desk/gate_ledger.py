@@ -32,7 +32,7 @@ LEDGER = settings.STATE / "ledger" / "gate_ledger.jsonl"
 REVIEWS = settings.STATE / "ledger" / "gate_reviews.jsonl"
 
 GATES = ("DIRECTION", "TREND_DIST", "H4_STRUCT", "TREND_OVERSOLD", "WEEKLY_DIR")
-_FALLBACK_TIERS = {"DIRECTION": "soft", "TREND_DIST": "soft", "H4_STRUCT": "soft",
+_FALLBACK_TIERS = {"DIRECTION": "soft", "TREND_DIST": "soft", "H4_STRUCT": "advisory",
                    "TREND_OVERSOLD": "soft", "WEEKLY_DIR": "advisory"}
 ORDER_ACTS = ("open", "add", "pending", "replace_pending", "keep_pending")
 _GEOM_ERR_TAGS = ("[STOP_SIDE]", "[STOP_MAX]", "[TP_SIDE]", "[RR]")
@@ -158,7 +158,8 @@ def evaluate_gates(cfg, call, ctx) -> tuple[list[dict], list[str], dict]:
             gates.append({"id": "TREND_DIST", "state": "pass", "bind": False,
                           "bound": {"lo": round(lo_b, 6), "hi": round(hi_b, 6)}, "probe": trig})
 
-    # H4_STRUCT（§3.8）：生产 h4_block_reason + validate 同款突破保底裁定
+    # H4_STRUCT（§3.8）：生产 h4_block_reason + validate 同款突破保底裁定；
+    # advisory 模式（2026-12-05 起默认）记 advisory 不算拦，与 WEEKLY_DIR 同口径
     if not trend_on:
         gates.append({"id": "H4_STRUCT", "state": "na", "bind": False})
     elif a not in ("open", "pending", "replace_pending"):
@@ -168,6 +169,8 @@ def evaluate_gates(cfg, call, ctx) -> tuple[list[dict], list[str], dict]:
         reason = RJ.h4_block_reason(tr, side, px)
         if not reason:
             gates.append({"id": "H4_STRUCT", "state": "pass", "bind": False})
+        elif (tr.get("h4") or {}).get("mode", "advisory") != "block":
+            gates.append({"id": "H4_STRUCT", "state": "advisory", "bind": False})
         else:
             feat = tr.get("features") or {}
             key = "lo_20" if side == "short" else "hi_20" if side == "long" else None

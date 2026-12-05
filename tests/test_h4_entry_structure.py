@@ -117,12 +117,12 @@ def test_features_includes_h4(monkeypatch):
     f = RJ.features("BTC-USDT-SWAP")
     assert f["h4_swing_high"] == 106.0 and f["h4_swing_low"] == 92.0 and f["h4_missing"] is False
     block = RJ.feature_block(f, dict(MK))
-    assert "4H 波段结构" in block and "波段高点 106" in block and "波段低点 92" in block
+    assert "4H swing structure" in block and "swing high 106" in block and "swing low 92" in block
 
 
 def test_feature_block_h4_missing_renders_gap():
     s = RJ.feature_block({"bars": 100}, dict(MK))
-    assert "4H 波段结构" in s and "数据不足" in s
+    assert "4H swing structure" in s and "n/a" in s
 
 
 def test_judge_prompt_marks_h4_as_execution_data():
@@ -182,26 +182,26 @@ def test_block_reason_matrix():
 
 def test_regime_block_h4_line():
     s = RJ.regime_block(_reg(feat=H4F, judge=_judge()), dict(MK))
-    assert "4H 入场结构" in s and "[H4_STRUCT]" in s and "106" in s
+    assert "4H entry structure" in s and "[H4_STRUCT]" in s and "106" in s
 
 
 def test_regime_block_h4_line_when_judge_failed():
     # 判定失败时趋势规则不生效，但 4H 结构是纯代码数据，照常提示约束
     s = RJ.regime_block(_reg(feat=H4F, judge=None), dict(MK))
-    assert "判定失败" in s and "4H 入场结构" in s and "[H4_STRUCT]" in s
+    assert "Judgment failed" in s and "4H entry structure" in s and "[H4_STRUCT]" in s
 
 
 def test_regime_block_no_h4_line_when_disabled():
     cfg = _cfg(h4_entry_structure={"enabled": False})
     s = RJ.regime_block(_reg(feat=H4F, judge=_judge(), cfg=cfg), dict(MK))
-    assert "4H 入场结构" not in s
+    assert "4H entry structure" not in s
 
 
 def test_instructions_h4_line():
     ctx = {"inst": "BTC-USDT-SWAP", "mk": dict(MK), "bk": dict(BK), "pos": None, "existing": None,
            "S": -0.5, "consensus_side": "short", "trend": _reg(feat=H4F, judge=None)}
     s = T.instructions(ctx, _cfg())
-    assert "4H 入场结构" in s and "[H4_STRUCT]" in s and "106" in s
+    assert "4H entry structure" in s and "[H4_STRUCT]" in s and "106" in s
 
 
 def test_log_call_h4_fields(tmp_path, monkeypatch):
@@ -243,7 +243,7 @@ def _pend_long(trigger=98.0, sl=95.5, tp=104.0):
 
 
 def test_validate_short_trigger_inside_swing_blocked(vctx):
-    cfg, ctx = vctx(_reg(feat=H4F), side="short")
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="short")
     errs = T.validate(cfg, _pend_short(), ctx)
     assert any("[H4_STRUCT]" in e and "106" in e for e in errs), errs
 
@@ -259,7 +259,7 @@ def test_validate_short_trigger_above_swing_high_passes(vctx):
 
 
 def test_validate_long_trigger_inside_swing_blocked(vctx):
-    cfg, ctx = vctx(_reg(feat=H4F), side="long")
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="long")
     errs = T.validate(cfg, _pend_long(), ctx)
     assert any("[H4_STRUCT]" in e and "92" in e for e in errs), errs
 
@@ -275,19 +275,34 @@ def test_validate_long_trigger_below_swing_low_passes(vctx):
 
 
 def test_validate_open_short_below_swing_high_blocked(vctx):
-    # open 以现价（mk last=100）为入场价比对：100 < 波段高点 106 → 拦
-    cfg, ctx = vctx(_reg(feat=H4F), side="short")
+    # open 以现价（mk last=100）为入场价比对：100 < 波段高点 106 → 拦（block 模式）
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="short")
     call = OTC(action="open", side="short", entry=100.0, stop_loss=102.5, take_profit=96.0, **INV)
     errs = T.validate(cfg, call, ctx)
     assert any("[H4_STRUCT]" in e for e in errs), errs
 
 
 def test_validate_open_long_above_swing_low_blocked(vctx):
-    # 镜像：open 现价 100 > 波段低点 92 → 拦
-    cfg, ctx = vctx(_reg(feat=H4F), side="long")
+    # 镜像：open 现价 100 > 波段低点 92 → 拦（block 模式）
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="long")
     call = OTC(action="open", side="long", entry=100.0, stop_loss=97.5, take_profit=105.0, **INV)
     errs = T.validate(cfg, call, ctx)
     assert any("[H4_STRUCT]" in e for e in errs), errs
+
+
+def test_validate_advisory_default_passes_and_notes(vctx):
+    # 2026-12-05 用户决定：默认 advisory——波段内部入场不拦，只在 _gate_notes 留痕
+    cfg, ctx = vctx(_reg(feat=H4F), side="short")
+    assert T.validate(cfg, _pend_short(), ctx) == []
+    notes = ctx.get("_gate_notes") or []
+    assert any("[H4_STRUCT]" in n and "advisory" in n for n in notes), notes
+
+
+def test_h4_cfg_mode_parsing():
+    assert RJ.h4_cfg({})["mode"] == "advisory"
+    assert RJ.h4_cfg({"manager": {"h4_entry_structure": {"mode": "block"}}})["mode"] == "block"
+    assert RJ.h4_cfg({"manager": {"h4_entry_structure": {"mode": "bogus"}}})["mode"] == "advisory"
+    assert _reg(feat=H4F)["h4"]["mode"] == "advisory"
 
 
 def test_validate_open_long_passes_when_last_at_or_below_swing_low(vctx):

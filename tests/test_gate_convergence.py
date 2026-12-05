@@ -118,8 +118,9 @@ def test_trend_dist_still_blocks_beyond_swing(vctx):
 
 
 def test_trend_dist_no_yield_within_band_then_h4_blocks(vctx):
-    # 触发价 102 在原近价带内：§3.5 无让位（无留痕），但低于波段高点 → §3.8 照常拦
-    cfg, ctx = vctx(_reg(feat=H4F), side="short")
+    # 触发价 102 在原近价带内：§3.5 无让位（无留痕），但低于波段高点 → §3.8 照常拦（block 模式；
+    # 2026-12-05 起默认 advisory 不拦，见 test_h4_entry_structure 的 advisory 用例）
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="short")
     errs = T.validate(cfg, _pend_short(trigger=102.0, sl=104.5, tp=95.0), ctx)
     assert any("[H4_STRUCT]" in e for e in errs), errs
     assert _notes(ctx) == []
@@ -164,7 +165,7 @@ def test_gate_notes_reach_decision(vctx):
 
 def test_breakout_pass_short_pending(vctx):
     # 现价 100 ≤ 20 日最低 100（已破位下行）：触发价 102 本会被 §3.8 拦，保底放行并留痕
-    cfg, ctx = vctx(_reg(feat=H4F, judge=None), side="short", mk_over={"lo_20": 100.0})
+    cfg, ctx = vctx(_reg(feat=H4F, judge=None, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="short", mk_over={"lo_20": 100.0})
     assert T.validate(cfg, _pend_short(trigger=102.0, sl=104.5, tp=95.0), ctx) == []
     notes = _notes(ctx)
     assert len(notes) == 1 and "[H4_BREAKOUT_PASS]" in notes[0]
@@ -175,7 +176,7 @@ def test_breakout_pass_uses_mk_extremes_production_shape(vctx):
     # 特征表 → _ext 为 None、保底永不触发——本用例在旧代码下必失败。
     # 现价 100 严格低于 20 日最低 105（做空破位，形如当早 BTC 现价 58957.4 < 20 日低 61388）：
     # 触发价 102 本会被 §3.8 拦，保底放行并留痕。
-    cfg, ctx = vctx(_reg(feat=H4F, judge=None), side="short", mk_over={"lo_20": 105.0})
+    cfg, ctx = vctx(_reg(feat=H4F, judge=None, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="short", mk_over={"lo_20": 105.0})
     assert "lo_20" not in (ctx["trend"] or {}).get("features", {})
     assert T.validate(cfg, _pend_short(trigger=102.0, sl=104.5, tp=95.0), ctx) == []
     assert any("[H4_BREAKOUT_PASS]" in n for n in _notes(ctx))
@@ -183,7 +184,7 @@ def test_breakout_pass_uses_mk_extremes_production_shape(vctx):
 
 def test_breakout_pass_short_open(vctx):
     # open 以现价比对同样适用保底：现价 100 < 波段高点 106 本会被拦，破位后放行
-    cfg, ctx = vctx(_reg(feat=H4F, judge=None), side="short", mk_over={"lo_20": 100.0})
+    cfg, ctx = vctx(_reg(feat=H4F, judge=None, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="short", mk_over={"lo_20": 100.0})
     call = OTC(action="open", side="short", entry=100.0, stop_loss=102.5, take_profit=96.0, **INV)
     assert T.validate(cfg, call, ctx) == []
     assert any("[H4_BREAKOUT_PASS]" in n for n in _notes(ctx))
@@ -191,7 +192,7 @@ def test_breakout_pass_short_open(vctx):
 
 def test_breakout_not_triggered_above_20d_low(vctx):
     # 现价 100 > 20 日最低 99：未破位 → §3.8 照常拦，无留痕
-    cfg, ctx = vctx(_reg(feat=H4F, judge=None), side="short", mk_over={"lo_20": 99.0})
+    cfg, ctx = vctx(_reg(feat=H4F, judge=None, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="short", mk_over={"lo_20": 99.0})
     errs = T.validate(cfg, _pend_short(trigger=102.0, sl=104.5, tp=95.0), ctx)
     assert any("[H4_STRUCT]" in e for e in errs), errs
     assert _notes(ctx) == []
@@ -199,14 +200,14 @@ def test_breakout_not_triggered_above_20d_low(vctx):
 
 def test_breakout_pass_long_mirror(vctx):
     # 做多镜像：现价 100 ≥ 20 日最高 100（已破位上行）：触发价 98 本会被 §3.8 拦，保底放行
-    cfg, ctx = vctx(_reg(feat=H4F, judge=None), side="long", mk_over={"hi_20": 100.0})
+    cfg, ctx = vctx(_reg(feat=H4F, judge=None, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="long", mk_over={"hi_20": 100.0})
     assert T.validate(cfg, _pend_long(trigger=98.0, sl=95.5, tp=105.0), ctx) == []
     assert any("[H4_BREAKOUT_PASS]" in n for n in _notes(ctx))
 
 
 def test_breakout_wrong_direction_no_pass(vctx):
     # 上行破位（现价 ≥ hi_20）救不了做空单：做空只看 lo_20，现价 100 > 95 → 照常拦
-    cfg, ctx = vctx(_reg(feat=H4F, judge=None), side="short", mk_over={"lo_20": 95.0, "hi_20": 100.0})
+    cfg, ctx = vctx(_reg(feat=H4F, judge=None, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="short", mk_over={"lo_20": 95.0, "hi_20": 100.0})
     errs = T.validate(cfg, _pend_short(trigger=102.0, sl=104.5, tp=95.0), ctx)
     assert any("[H4_STRUCT]" in e for e in errs), errs
     assert _notes(ctx) == []
@@ -214,7 +215,7 @@ def test_breakout_wrong_direction_no_pass(vctx):
 
 def test_breakout_missing_extremes_no_pass(vctx):
     # 两处都缺 20 日极值（mk 与特征表均无）→ 保底不触发（fail-soft），§3.8 照常拦
-    cfg, ctx = vctx(_reg(feat=H4F, judge=None), side="short")
+    cfg, ctx = vctx(_reg(feat=H4F, judge=None, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="short")
     ctx["mk"].pop("hi_20", None)
     ctx["mk"].pop("lo_20", None)
     errs = T.validate(cfg, _pend_short(trigger=102.0, sl=104.5, tp=95.0), ctx)
@@ -283,6 +284,6 @@ def test_instructions_weekly_line_advisory_wording():
 
 def test_instructions_disclose_yield_and_breakout():
     ctx = {"inst": "BTC-USDT-SWAP", "mk": dict(MK), "bk": dict(BK), "pos": None, "existing": None,
-           "S": -0.5, "consensus_side": "short", "trend": _reg(feat=H4F, judge=None)}
+           "S": -0.5, "consensus_side": "short", "trend": _reg(feat=H4F, judge=None, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"}))}
     s = T.instructions(ctx, _cfg())
     assert "H4 takes precedence" in s and "[H4_BREAKOUT_PASS]" in s

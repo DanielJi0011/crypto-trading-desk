@@ -106,9 +106,14 @@ def weekly_cfg(cfg) -> dict:
 
 def h4_cfg(cfg) -> dict:
     """4H 入场结构配置（manager.h4_entry_structure 段）：enabled=false 时 4H 波段只进特征表展示、
-    不拦截任何下单。默认 True 与 weekly_filter 同口径（显式配置见 config.yaml）。"""
+    不拦截任何下单。默认 True 与 weekly_filter 同口径（显式配置见 config.yaml）。
+    mode（2026-12-05 用户决定）：advisory（默认）= 只计算、披露、留痕，不硬拦——入场点位决策
+    归交易经理/LLM，结构门只提醒；block = 恢复 2026-11-15 原硬拦行为。非法值按 advisory
+    处理（与 weekly_filter 同口径 fail-soft）。"""
     H = ((cfg or {}).get("manager") or {}).get("h4_entry_structure") or {}
-    return {"enabled": bool(H.get("enabled", True))}
+    mode = str(H.get("mode", "advisory")).strip().lower()
+    return {"enabled": bool(H.get("enabled", True)),
+            "mode": mode if mode in ("advisory", "block") else "advisory"}
 
 
 # ------------------------------------------------------------------ 趋势特征（只算数据，不下结论）
@@ -720,7 +725,7 @@ def build_regime(cfg, judge, feat) -> dict:
     def _px(v):
         return float(v) if isinstance(v, (int, float)) and math.isfinite(v) and v > 0 else None
     sh, sl_ = _px(fd.get("h4_swing_high")), _px(fd.get("h4_swing_low"))
-    h4 = {"enabled": h4c["enabled"], "swing_high": sh, "swing_high_time": fd.get("h4_swing_high_time"),
+    h4 = {"enabled": h4c["enabled"], "mode": h4c["mode"], "swing_high": sh, "swing_high_time": fd.get("h4_swing_high_time"),
           "swing_low": sl_, "swing_low_time": fd.get("h4_swing_low_time"),
           "missing": sh is None and sl_ is None,
           "short_bound": sh if h4c["enabled"] else None,
@@ -813,17 +818,28 @@ def _h4_line(regime) -> str:
     h4 = (regime or {}).get("h4") or {}
     if not h4.get("enabled"):
         return ""
+    if h4.get("mode", "advisory") == "block":
+        parts = []
+        if h4.get("swing_high") is not None:
+            parts.append(f"short triggers must be >= latest confirmed 4H swing high {float(h4['swing_high']):g}")
+        if h4.get("swing_low") is not None:
+            parts.append(f"long triggers must be <= latest confirmed 4H swing low {float(h4['swing_low']):g}")
+        if not parts:
+            return "\n4H entry structure (code-computed): 4H swing data missing this run; gate inactive; use the regular rules."
+        return ("\n4H entry structure (code, closed 4H bars): " + "; ".join(parts) +
+                " — non-conforming open/pending/replace_pending will be rejected ([H4_STRUCT]); a trigger exactly at the swing level passes. "
+                "Breakout failsafe: if spot has already crossed the 20-day extreme in your order's direction "
+                "(short: spot <= 20-day low; long: spot >= 20-day high), the structure gate does not block ([H4_BREAKOUT_PASS]).")
     parts = []
     if h4.get("swing_high") is not None:
-        parts.append(f"short triggers must be >= latest confirmed 4H swing high {float(h4['swing_high']):g}")
+        parts.append(f"latest confirmed 4H swing high {float(h4['swing_high']):g}")
     if h4.get("swing_low") is not None:
-        parts.append(f"long triggers must be <= latest confirmed 4H swing low {float(h4['swing_low']):g}")
+        parts.append(f"latest confirmed 4H swing low {float(h4['swing_low']):g}")
     if not parts:
-        return "\n4H entry structure (code-computed): 4H swing data missing this run; gate inactive; use the regular rules."
-    return ("\n4H entry structure (code, closed 4H bars): " + "; ".join(parts) +
-            " — non-conforming open/pending/replace_pending will be rejected ([H4_STRUCT]); a trigger exactly at the swing level passes. "
-            "Breakout failsafe: if spot has already crossed the 20-day extreme in your order's direction "
-            "(short: spot <= 20-day low; long: spot >= 20-day high), the structure gate does not block ([H4_BREAKOUT_PASS]).")
+        return "\n4H entry structure (code-computed): 4H swing data missing this run; structure note inactive; use the regular rules."
+    return ("\n4H entry structure (code, closed 4H bars; [H4_STRUCT] is ADVISORY only since 2026-12-05): " + "; ".join(parts) +
+            ". Entry levels are your decision: an open/pending/replace_pending inside the swing will NOT be rejected for that reason; "
+            "treat the swing levels as one input, and if you enter inside the swing, note the 4H structure in the rationale.")
 
 
 def regime_block(regime: dict, mk) -> str:

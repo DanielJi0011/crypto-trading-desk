@@ -241,14 +241,22 @@ def validate(cfg, call: OrderToolCall, ctx: dict) -> list[str]:
                 "咨询模式（advisory）不拦截，仅披露留痕（硬拦需 manager.weekly_filter.mode=block）")
     # 3.8) 4H 入场结构（2026-11-15 用户批准，desk/regime_judge.h4_block_reason）：4H 波段是纯代码数据
     #      （已收盘 4H K 线的最近确认枢轴高/低点），与 LLM 判定是否生效无关——判定失败但特征表在，
-    #      结构门照常生效。作用域同 §3.7：新入场 open/pending/replace_pending（open 以现价为入场价
+    #      结构检查照常运行。作用域同 §3.7：新入场 open/pending/replace_pending（open 以现价为入场价
     #      比对）；add 加仓腿、keep_pending 沿用原单不在此列。波段缺失/开关关闭 → 不拦（fail-soft）。
     #      2026-11-21 门收敛：突破保底（海龟式 failsafe，无状态）——现价已越过 20 日极值且与下单
     #      方向一致时不拦截，留痕 [H4_BREAKOUT_PASS]（见下方裁定）。
+    #      2026-12-05 用户决定：mode=advisory（默认）时不硬拦，只留痕披露——入场点位决策归交易
+    #      经理；mode=block 时恢复原硬拦（含突破保底）。mode 只认 regime 里 build_regime 写入的
+    #      代码计算值，与 §3.7 周线过滤同口径。
     if a in ("open", "pending", "replace_pending"):
         from desk import regime_judge as _RJ
         _px = float(mk["last"]) if a == "open" else _num(call.trigger_px)
         _hb = _RJ.h4_block_reason(ctx.get("trend"), call.side, _px)
+        if _hb and ((ctx.get("trend") or {}).get("h4") or {}).get("mode", "advisory") != "block":
+            ctx.setdefault("_gate_notes", []).append(
+                f"[H4_STRUCT] 本单入场价 {_px:g} 落在 4H 波段内部（side={call.side}）："
+                "咨询模式（advisory）不拦截，仅披露留痕（硬拦需 manager.h4_entry_structure.mode=block）")
+            _hb = None
         if _hb:
             # 突破保底：极值取自 mk（manager.market_ctx 的 20 日高/低，与特征表同源同口径）；
             # 生产特征表 features() 从不写 hi_20/lo_20（只在内部算 pos_in_range），特征表仅作回退。
@@ -632,17 +640,28 @@ def instructions(ctx: dict, cfg=None) -> str:
                              "and if you order against it, note the weekly direction in the rationale.")
         _h4 = tr.get("h4") or {}
         if _h4.get("enabled"):
-            _parts = []
-            if _h4.get("swing_high") is not None:
-                _parts.append(f"short triggers must be >= latest confirmed 4H swing high {float(_h4['swing_high']):g}")
-            if _h4.get("swing_low") is not None:
-                _parts.append(f"long triggers must be <= latest confirmed 4H swing low {float(_h4['swing_low']):g}")
-            if _parts:
-                lines.append("4H entry structure (code, closed 4H bars): " + "; ".join(_parts) +
-                             "; non-conforming open/pending/replace_pending will be rejected ([H4_STRUCT]); "
-                             "a trigger exactly at the swing level passes. Market opens are checked against the same constraint at spot. "
-                             "Breakout failsafe: if spot has already crossed the 20-day extreme in your order's direction "
-                             "(short: spot <= 20-day low; long: spot >= 20-day high), the gate does not block ([H4_BREAKOUT_PASS]).")
+            if _h4.get("mode", "advisory") == "block":
+                _parts = []
+                if _h4.get("swing_high") is not None:
+                    _parts.append(f"short triggers must be >= latest confirmed 4H swing high {float(_h4['swing_high']):g}")
+                if _h4.get("swing_low") is not None:
+                    _parts.append(f"long triggers must be <= latest confirmed 4H swing low {float(_h4['swing_low']):g}")
+                if _parts:
+                    lines.append("4H entry structure (code, closed 4H bars): " + "; ".join(_parts) +
+                                 "; non-conforming open/pending/replace_pending will be rejected ([H4_STRUCT]); "
+                                 "a trigger exactly at the swing level passes. Market opens are checked against the same constraint at spot. "
+                                 "Breakout failsafe: if spot has already crossed the 20-day extreme in your order's direction "
+                                 "(short: spot <= 20-day low; long: spot >= 20-day high), the gate does not block ([H4_BREAKOUT_PASS]).")
+            else:
+                _parts = []
+                if _h4.get("swing_high") is not None:
+                    _parts.append(f"latest confirmed 4H swing high {float(_h4['swing_high']):g}")
+                if _h4.get("swing_low") is not None:
+                    _parts.append(f"latest confirmed 4H swing low {float(_h4['swing_low']):g}")
+                if _parts:
+                    lines.append("4H entry structure (code, closed 4H bars; [H4_STRUCT] is ADVISORY only): " + "; ".join(_parts) +
+                                 "; entry levels are your decision — an open/pending/replace_pending inside the swing will NOT be rejected; "
+                                 "treat the swing levels as one input, and if you enter inside the swing, note the 4H structure in the rationale.")
     if cfg is not None and tr.get("enabled"):
         try:
             from desk import demo_exec as _DX

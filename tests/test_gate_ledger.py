@@ -32,11 +32,11 @@ def _judge(**over):
     return j
 
 
-def _reg(judge="default", feat=None):
+def _reg(judge="default", feat=None, cfg=None):
     f = {"bars": 260, **H4F}
     if feat:
         f.update(feat)
-    return RJ.build_regime(_cfg(), _judge() if judge == "default" else judge, f)
+    return RJ.build_regime(cfg or _cfg(), _judge() if judge == "default" else judge, f)
 
 
 def _late_reg():
@@ -97,13 +97,26 @@ def test_record_yield_case(env):
 
 
 def test_record_h4_block_binds(env):
-    reg = _reg()
+    # block 模式（显式配置）：would_block 且 bind=True（2026-12-05 起默认 advisory，见下条）
+    cfg = _cfg()
+    cfg["manager"] = {**cfg["manager"], "h4_entry_structure": {"enabled": True, "mode": "block"}}
+    reg = _reg(cfg=cfg)
     tool_res = {"attempts": 1, "call": _pend_call(trigger=102.0, sl=104.5, tp=95.0), "history": []}
     row = GL.record_from_decision(_cfg(), _rec(executed=False), _tctx(reg), tool_res, reg)
     h4 = _gate(row, "H4_STRUCT")
     assert h4["state"] == "would_block" and h4["bind"] is True
     assert _gate(row, "TREND_DIST")["state"] == "pass"   # 102 在近价带内
     assert row["actual"]["executed"] is False and row["actual"]["note"] == "not_executed"
+
+
+def test_record_h4_advisory_default(env):
+    # 2026-12-05 用户决定：默认 advisory——波段内部入场记 advisory、bind=False，不算拦
+    reg = _reg()
+    tool_res = {"attempts": 1, "call": _pend_call(trigger=102.0, sl=104.5, tp=95.0), "history": []}
+    row = GL.record_from_decision(_cfg(), _rec(), _tctx(reg), tool_res, reg)
+    h4 = _gate(row, "H4_STRUCT")
+    assert h4["state"] == "advisory" and h4["bind"] is False
+    assert row["tiers"]["H4_STRUCT"] == "advisory"
 
 
 def test_record_clamp_state_and_stage_dual(env):
