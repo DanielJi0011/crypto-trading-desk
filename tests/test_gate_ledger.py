@@ -40,8 +40,11 @@ def _reg(judge="default", feat=None, cfg=None):
 
 
 def _late_reg():
+    # clamp 记账只存在于 block 模式（2026-12-05 起默认 advisory 不夹 rs）：显式切 block
+    cfg = _cfg()
+    cfg["manager"] = {**cfg["manager"], "trend_oversold_mode": "block"}
     return _reg(judge=_judge(stage="late_exhaustion", confidence=0.7,
-                             exhaustion_signals=["structure_break"]))
+                             exhaustion_signals=["structure_break"]), cfg=cfg)
 
 
 def _tctx(regime, mk=None):
@@ -79,8 +82,11 @@ def _gate(row, gid):
 # ---------------- 决策时记账 ----------------
 
 def test_record_yield_case(env):
+    # 让位记账只存在于近价门 block 模式（2026-12-05 起默认 advisory，见 test_trend_gates_advisory）
     led, _ = env
-    reg = _reg()
+    cfg = _cfg()
+    cfg["manager"] = {**cfg["manager"], "trend_dist_mode": "block"}
+    reg = _reg(cfg=cfg)
     tool_res = {"attempts": 1, "call": _pend_call(), "history": []}
     row = GL.record_from_decision(_cfg(), _rec(), _tctx(reg), tool_res, reg)
     assert row is not None and row["decision_id"] == "D-20261122-BTC"
@@ -91,7 +97,8 @@ def test_record_yield_case(env):
     p = row["proposal"]
     assert p["valid_geometry"] is True and abs(p["rr"] - 2.8) < 1e-6 and abs(p["stop_dist_pct"] - 0.0236) < 1e-3
     assert row["judge"]["stage_raw"] == "mid" and row["judge"]["stage_effective"] == "mid"
-    assert row["gate_cfg"]["near_atr"] == 0.3 and row["tiers"]["TREND_DIST"] == "soft"
+    assert row["gate_cfg"]["near_atr"] == 0.3 and row["gate_cfg"]["dist_mode"] == "block"
+    assert row["tiers"]["TREND_DIST"] == "advisory"
     assert row["actual"]["note"] == "as_proposed"
     assert len(settings.read_jsonl(led)) == 1
 
@@ -166,13 +173,16 @@ def test_record_skips_non_order(env):
 
 def test_trend_dist_consistent_with_validate(env):
     # 门账的 TREND_DIST 判定必须与生产 validate 的 [TREND_DIST] 错误在「真拦」情形下一致
-    reg = _reg()
+    # （真拦 = block 模式；2026-12-05 起默认 advisory 两边恒不拦，一致性退化为平凡成立）
+    cfg = _cfg()
+    cfg["manager"] = {**cfg["manager"], "trend_dist_mode": "block"}
+    reg = _reg(cfg=cfg)
     for trig, sl, tp in ((106.0, 108.5, 99.0), (120.0, 122.5, 110.0), (102.0, 104.5, 95.0)):
         call = OTC(action="pending", side="short", trigger_px=trig, condition="gte",
                    stop_loss=sl, take_profit=tp, expire_hours=48, **INV)
         ctx = _tctx(reg)
-        errs = T.validate(_cfg(), call, ctx)
-        gates, _, _ = GL.evaluate_gates(_cfg(), call, _tctx(reg))
+        errs = T.validate(cfg, call, ctx)
+        gates, _, _ = GL.evaluate_gates(cfg, call, _tctx(reg))
         td = next(g for g in gates if g["id"] == "TREND_DIST")
         assert td["bind"] == any(e.startswith("[TREND_DIST]") for e in errs), (trig, errs, td)
 

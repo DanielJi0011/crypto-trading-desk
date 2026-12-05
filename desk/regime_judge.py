@@ -2,8 +2,10 @@
 
 分工：代码只算数据——趋势特征表（均线/斜率/偏离/RSI/区间位置，均由已收盘日线经现有
 okx_data 路径计算）；判定由与交易经理同一模型席位（role_models.trade_manager）的 LLM 在每场
-TM 决策前做一次，输出严格结构化结果。代码再按判定执行趋势市近价护栏与末段衰竭降级
-（desk/tm_order_tool.validate §3.5），判定本身不进共识、不影响否决口径。
+TM 决策前做一次，输出严格结构化结果。代码再按判定给出趋势市近价带与末段衰竭降级参考
+（desk/tm_order_tool.validate §3.5；2026-12-05 用户决定起两道门默认 advisory——只计算、
+披露、留痕，不再硬拦，入场距离与末段仓位归交易经理；mode=block 可恢复原硬拦），判定本身
+不进共识、不影响否决口径。
 判定失败/不可解析 → 本场本币按「非趋势市」处理（规则不生效），决策记录记 regime_judge_failed
 数据缺口，绝不因判定失败中断场次。总开关 manager.trend_rule_enabled=false 时整段关闭
 （不调判定、不注入提示词、护栏同时失效，回到 A+ 之前行为）。
@@ -56,7 +58,8 @@ add 加仓腿、keep_pending 沿用原单不在此列）。与 LLM 判定是否�
 下单方向一致（做空：现价 ≤ 20 日最低 lo_20；做多：现价 ≥ 20 日最高 hi_20，均为 mk 的日线口径，
 与特征表同源）时，§3.8
 不拦截并留痕 [H4_BREAKOUT_PASS]（在 validate §3.8 裁定，h4_block_reason 本身不变）；② 入场门
-优先级——§3.5 近价带与本门波段位冲突时 H4 优先，近价上限放宽到波段位（validate §3.5 裁定）。
+优先级——§3.5 近价带与本门波段位冲突时 H4 优先，近价上限放宽到波段位（validate §3.5 裁定；
+该让位仅在近价门 block 模式下发生——2026-12-05 起近价门默认 advisory、本身不拒绝，让位无从谈起）。
 """
 from __future__ import annotations
 
@@ -86,11 +89,19 @@ _EXHAUSTION_CN = {"slope_flattening": "均线斜率收敛/走平", "deepening_pu
 
 def trend_cfg(cfg) -> dict:
     """趋势市规则配置（manager 段）。判定改 LLM 后只剩总开关、近价距离与降级风险上限；
-    A+ 的代码判定阈值（trend_consensus/trend_min_votes/trend_ret20d_pct/超卖两条）已删除。"""
+    A+ 的代码判定阈值（trend_consensus/trend_min_votes/trend_ret20d_pct/超卖两条）已删除。
+    dist_mode / oversold_mode（2026-12-05 用户决定）：advisory（默认）= 近价门（TREND_DIST）
+    与末段衰竭降级（TREND_OVERSOLD）只计算、披露、留痕，不硬拦——入场距离与末段仓位决策
+    归交易经理；block = 恢复原硬拦（近价带拒绝 / 降级 open 禁令 + risk_scale 上限含 clamp）。
+    非法值按 advisory 处理（与 weekly_filter / h4_entry_structure 同口径 fail-soft）。"""
     M = (cfg or {}).get("manager") or {}
+    dm = str(M.get("trend_dist_mode", "advisory")).strip().lower()
+    om = str(M.get("trend_oversold_mode", "advisory")).strip().lower()
     return {"enabled": bool(M.get("trend_rule_enabled", True)),
             "near_atr": float(M.get("trend_near_atr", 0.3)),
-            "oversold_risk_scale": float(M.get("trend_oversold_risk_scale", 0.5))}
+            "oversold_risk_scale": float(M.get("trend_oversold_risk_scale", 0.5)),
+            "dist_mode": dm if dm in ("advisory", "block") else "advisory",
+            "oversold_mode": om if om in ("advisory", "block") else "advisory"}
 
 
 def weekly_cfg(cfg) -> dict:
@@ -869,16 +880,30 @@ def regime_block(regime: dict, mk) -> str:
     if not regime.get("active"):
         return head + "\nTrend execution rules NOT active this session (judgment: no trend or weak strength); use the regular rules." + _weekly_line(regime) + _h4_line(regime)
     cap = tc["near_atr"] * float((mk or {}).get("atr14") or 0)
-    s = (head + f"\nTrend execution rules (active per this judgment; they change only HOW you enter, not the veto bar): "
-         f"when your order direction matches the judged direction, never rest the only entry far from spot: "
-         f"(a) open at market, or (b) near-price pending, trigger within <={tc['near_atr']:g}xATR14={cap:.6g} of spot "
-         f"(shorts: gte bounce or lte breakdown both qualify); beyond that is rejected "
-         "([TREND_DIST]). Exception (gate priority): when the near band's edge conflicts with the 4H swing bound, "
-         "the band extends to the swing level (H4 takes precedence over [TREND_DIST]), so a trigger at the swing level is allowed. "
-         "If a market open is blocked by price drift, switch to (b); never fall back to hold or a far order.")
+    # 近价门措辞按 mode 切换（2026-12-05 用户决定）：advisory（默认）只作参考、明说不拒绝；
+    # block 才写原硬拦口径（含 H4 让位例外）。mode 只认 regime.cfg 的代码计算值（trend_cfg）。
+    if tc.get("dist_mode", "advisory") == "block":
+        s = (head + f"\nTrend execution rules (active per this judgment; they change only HOW you enter, not the veto bar): "
+             f"when your order direction matches the judged direction, never rest the only entry far from spot: "
+             f"(a) open at market, or (b) near-price pending, trigger within <={tc['near_atr']:g}xATR14={cap:.6g} of spot "
+             f"(shorts: gte bounce or lte breakdown both qualify); beyond that is rejected "
+             "([TREND_DIST]). Exception (gate priority): when the near band's edge conflicts with the 4H swing bound, "
+             "the band extends to the swing level (H4 takes precedence over [TREND_DIST]), so a trigger at the swing level is allowed. "
+             "If a market open is blocked by price drift, switch to (b); never fall back to hold or a far order.")
+    else:
+        s = (head + f"\nTrend execution reference (active per this judgment): the near-price band "
+             f"(trigger within <={tc['near_atr']:g}xATR14={cap:.6g} of spot; shorts: gte bounce or lte breakdown) "
+             "is ADVISORY only ([TREND_DIST]): entry distance is your decision and a trigger beyond the band "
+             "will NOT be rejected; if you rest the only entry beyond the band, note the distance in the rationale.")
     if regime.get("downgrade"):
-        s += (f"\nStage is late_exhaustion this session; downgrade active: market open DISABLED, near-price pending only, "
-              f"risk_scale<={tc['oversold_risk_scale']:g} ([TREND_OVERSOLD] hard check).")
+        if tc.get("oversold_mode", "advisory") == "block":
+            s += (f"\nStage is late_exhaustion this session; downgrade active: market open DISABLED, near-price pending only, "
+                  f"risk_scale<={tc['oversold_risk_scale']:g} ([TREND_OVERSOLD] hard check).")
+        else:
+            s += (f"\nStage is late_exhaustion this session; the downgrade references are ADVISORY only ([TREND_OVERSOLD]): "
+                  f"near-price pending and risk_scale<={tc['oversold_risk_scale']:g} are the reference, but a market open "
+                  "will NOT be rejected and risk_scale will not be capped by code — sizing in late exhaustion is your "
+                  "decision; note it in the rationale.")
     s += ("\nHolding in a trend session is allowed only if the rationale names which piece of the judgment's evidence "
           "fails, or which hard guardrail blocks the order; 'waiting for a bounce' / 'not confident enough' alone counts "
           "as unexplained and is flagged in the daily report.")

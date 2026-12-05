@@ -2,7 +2,10 @@
 验证失败**仅**由末段降级 risk_scale 上限引起时，代码把 risk_scale 夹到上限（0.5）放行，
 回执与 _gate_notes 记 clamp（from/to），不再打回重试；同时有任何其他失败 → 照旧拒绝。
 上限数值本身不变（manager.trend_oversold_risk_scale）。夹具与 test_gate_convergence 同源（生产形状）。
-现价 100、ATR14=10、近价带 97~103；降级判定 = short/strong/late_exhaustion + 有效衰竭信号。"""
+现价 100、ATR14=10、近价带 97~103；降级判定 = short/strong/late_exhaustion + 有效衰竭信号。
+2026-12-05 起生产默认 advisory（validate 不再产生 [TREND_OVERSOLD]/[TREND_DIST] 错误、
+clamp 无从触发）：clamp 只存在于 block 模式，本文件 _cfg() 显式钉死双门 block 测原语义；
+advisory 口径见 test_trend_gates_advisory.py。"""
 import pytest
 
 from desk import settings
@@ -22,7 +25,9 @@ H4F = {"h4_swing_high": 106.0, "h4_swing_high_time": "2026-11-02 04:00",
 
 
 def _cfg():
-    return settings.load_config()
+    cfg = settings.load_config()
+    cfg["manager"] = {**cfg["manager"], "trend_dist_mode": "block", "trend_oversold_mode": "block"}
+    return cfg
 
 
 def _late_regime(cfg=None):

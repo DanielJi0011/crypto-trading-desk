@@ -215,9 +215,13 @@ manager:
   # 趋势市执行规则（2026-11-11 改版，用户决定）：行情判定改由 LLM（与交易经理同一模型席位）在每场决策前
   # 基于代码计算的趋势特征表（MA20/50/200 及斜率、现价偏离、RSI14、区间位置）给出结构化判定，代码只按判定
   # 执行近价护栏与末段衰竭降级（desk/regime_judge.py）；判定失败=本场规则不生效。A+ 的代码判定阈值已删除。
+  # 2026-12-05 用户决定：近价门与末段降级双双降为 advisory（见下方 trend_dist_mode / trend_oversold_mode），
+  # 数值照常计算披露、越线只留痕；判定与降级标志本身不变（仍驱动移动止损/保本锁的末段资格）。
   trend_rule_enabled: true              # 趋势市规则总开关：false 即整段回滚到 A+ 之前行为（不调判定、提示词段、距离护栏同时失效）
-  trend_near_atr: 0.3                   # 趋势市近价：pending 触发价距现价 ≤ 0.3×ATR14，超出被 validate 退回
-  trend_oversold_risk_scale: 0.5        # 末段衰竭（late_exhaustion）降级：禁用现价 open，只许近价 pending，且 risk_scale ≤ 0.5
+  trend_near_atr: 0.3                   # 趋势市近价参考带：pending 触发价距现价 ≤ 0.3×ATR14（硬拦与否见 trend_dist_mode）
+  trend_dist_mode: advisory             # 2026-12-05 用户决定：advisory=近价带只计算/披露/留痕不硬拦（默认），入场距离归交易经理；block=恢复原硬拦（validate §3.5 [TREND_DIST]，含 H4 让位）
+  trend_oversold_risk_scale: 0.5        # 末段衰竭（late_exhaustion）降级参考值：risk_scale ≤ 0.5（硬拦与否见 trend_oversold_mode）
+  trend_oversold_mode: advisory         # 2026-12-05 用户决定：advisory=末段降级只提醒不硬拦（默认），末段仓位归交易经理；block=恢复禁用现价 open + risk_scale 上限（含 clamp，validate §3.5 [TREND_OVERSOLD]）
   # 周线方向过滤（决策 2，2026-11-15 用户批准，desk/regime_judge.py）：周期框架定稿的一环——代码按已收盘
   # 完整周收盘计算周线方向（收盘 vs 周 MA20 位置 + MA20 五周斜率同向才算趋势），禁止逆周线方向开新仓
   # （validate §3.7 [WEEKLY_DIR]，作用域 open/pending/replace_pending）；周线中性/数据缺失不拦。与 LLM
@@ -353,9 +357,9 @@ constraint_tiers:
   LEVERAGE_1X: hard
   ONE_POSITION_PER_COIN: hard
   DIRECTION: soft
-  TREND_DIST: soft
+  TREND_DIST: advisory
   H4_STRUCT: advisory
-  TREND_OVERSOLD: soft
+  TREND_OVERSOLD: advisory
   WEEKLY_DIR: advisory
   PROPOSAL_MIN_SAMPLES: hard
   ROLLBACK_PP: hard

@@ -3,7 +3,9 @@
 现价越过 20 日极值且与下单方向一致时 §3.8 不拦截，留痕 [H4_BREAKOUT_PASS]；③ 周线过滤降为咨询
 ——manager.weekly_filter.mode=advisory（默认）只披露留痕不硬拦，mode=block 恢复硬拦。
 全部离线：合成特征，validate 的组合层护栏打桩放行（同 test_weekly_filter 口径）。
-现价 100、ATR14=10 → 原近价带 97~103；4H 波段高点 106 / 低点 92（同 test_h4_entry_structure）。"""
+现价 100、ATR14=10 → 原近价带 97~103；4H 波段高点 106 / 低点 92（同 test_h4_entry_structure）。
+2026-12-05 起近价门默认 advisory：本文件的让位/硬拦用例显式切 trend_dist_mode=block 运行
+（让位语义只存在于 block 模式）；advisory 口径见 test_trend_gates_advisory.py。"""
 import pytest
 
 from desk import settings
@@ -103,8 +105,8 @@ def test_log_call_weekly_mode_field(tmp_path, monkeypatch):
 # ---------------- §3.5 近价带让位（H4 优先） ----------------
 
 def test_trend_dist_yields_to_h4_swing_high(vctx):
-    # 做空触发价恰在波段高点 106：原近价带上限 103 本会拦，H4 让位后放行并留痕
-    cfg, ctx = vctx(_reg(feat=H4F), side="short")
+    # 做空触发价恰在波段高点 106：原近价带上限 103 本会拦，H4 让位后放行并留痕（block 模式语义）
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(trend_dist_mode="block")), side="short")
     assert T.validate(cfg, _pend_short(), ctx) == []
     notes = _notes(ctx)
     assert len(notes) == 1 and "TREND_DIST" in notes[0] and "H4_STRUCT" in notes[0] and "106" in notes[0]
@@ -112,7 +114,7 @@ def test_trend_dist_yields_to_h4_swing_high(vctx):
 
 def test_trend_dist_still_blocks_beyond_swing(vctx):
     # 放宽只到波段位：触发价 107 超过放宽后的上限 106 → 仍拦，允许范围写放宽后的 97~106
-    cfg, ctx = vctx(_reg(feat=H4F), side="short")
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(trend_dist_mode="block")), side="short")
     errs = T.validate(cfg, _pend_short(trigger=107.0, sl=109.5, tp=100.0), ctx)
     assert any("[TREND_DIST]" in e and "97" in e and "106" in e for e in errs), errs
 
@@ -136,7 +138,7 @@ def test_trend_dist_no_conflict_no_note(vctx):
 
 def test_trend_dist_no_yield_when_h4_disabled(vctx):
     # 结构门关闭 → 不让位：触发价 106 距现价 6 > 近价上限 3 → [TREND_DIST] 拦
-    cfg = _cfg(h4_entry_structure={"enabled": False})
+    cfg = _cfg(h4_entry_structure={"enabled": False}, trend_dist_mode="block")
     cfg, ctx = vctx(RJ.build_regime(cfg, _judge(), {"bars": 260, **H4F}), side="short", cfg=cfg)
     errs = T.validate(cfg, _pend_short(), ctx)
     assert any("[TREND_DIST]" in e for e in errs), errs
@@ -144,7 +146,7 @@ def test_trend_dist_no_yield_when_h4_disabled(vctx):
 
 def test_trend_dist_yield_long_mirror(vctx):
     # 做多镜像：波段低点 92 低于近价带下限 97 → 下限放宽到 92，触发价恰在波段低点 92 放行并留痕
-    cfg, ctx = vctx(_reg(feat=H4F, judge=_judge(direction="long")), side="long")
+    cfg, ctx = vctx(_reg(feat=H4F, judge=_judge(direction="long"), cfg=_cfg(trend_dist_mode="block")), side="long")
     assert T.validate(cfg, _pend_long(trigger=92.0, sl=89.5, tp=99.0), ctx) == []
     notes = _notes(ctx)
     assert len(notes) == 1 and "TREND_DIST" in notes[0] and "92" in notes[0]
@@ -152,7 +154,7 @@ def test_trend_dist_yield_long_mirror(vctx):
 
 def test_gate_notes_reach_decision(vctx):
     # 留痕经 to_decision 透传到决策对象（manager 据此记入决策记录）
-    cfg, ctx = vctx(_reg(feat=H4F), side="short")
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(trend_dist_mode="block")), side="short")
     call = _pend_short()
     assert T.validate(cfg, call, ctx) == []
     dec = T.to_decision(call, ctx)
@@ -284,6 +286,6 @@ def test_instructions_weekly_line_advisory_wording():
 
 def test_instructions_disclose_yield_and_breakout():
     ctx = {"inst": "BTC-USDT-SWAP", "mk": dict(MK), "bk": dict(BK), "pos": None, "existing": None,
-           "S": -0.5, "consensus_side": "short", "trend": _reg(feat=H4F, judge=None, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"}))}
+           "S": -0.5, "consensus_side": "short", "trend": _reg(feat=H4F, judge=None, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"}, trend_dist_mode="block"))}
     s = T.instructions(ctx, _cfg())
     assert "H4 takes precedence" in s and "[H4_BREAKOUT_PASS]" in s
