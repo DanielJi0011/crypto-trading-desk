@@ -117,6 +117,97 @@ def test_smoke_test_positions_excluded_and_ids_stable(monkeypatch):
     assert len({t["trade_id"] for t in b}) == 2     # posId 复用时按开仓时间区分
 
 
+# ---- 账单口径校正（2026-12-05 用户决定）：账单无平仓腿的平仓（ADL）按账单口径记账 ----
+# 真实事故形状：2026-12-04 BTC 空 4.26 张被 ADL 平仓，bills 窗口只有资金费+开仓手续费
+# （合计 -7.802591）、没有平仓腿；positions-history 按价格差记 +111.931525，对账差 -119.73。
+ADL_ROW = {"instId": "BTC-USDT-SWAP", "posId": "4154186450949845000", "posSide": "short", "direction": "short",
+           "openAvgPx": "53053", "closeAvgPx": "50242.3", "openMaxPos": "4.26", "closeTotalPos": "4.26",
+           "realizedPnl": "111.931525", "pnl": "119.734116", "fee": "-0.452012",
+           "fundingFee": "-7.3505792491136351", "type": "6",
+           "cTime": "1796306803869", "uTime": "1796370882000", "lever": "1.0"}
+ADL_CTS = {"BTC-USDT-SWAP": 0.01, "ETH-USDT-SWAP": 0.1}
+# bills-archive 原始行形状（字段按 OKX 实际返回取子集）：开仓手续费（开空 subType=4，ts 在
+# 开仓前 30s——对账口径开仓窗口下限放宽 120s，且使归档覆盖到开仓时刻）、窗口内资金费、
+# 异币种资金费与窗口外平仓腿（都不许被算进本仓）。
+ADL_BILLS = [
+    {"billId": "B1", "instId": "BTC-USDT-SWAP", "type": "2", "subType": "4", "pnl": "0", "fee": "-0.452012",
+     "sz": "4.26", "ordId": "O-OPEN", "ts": "1796306773869"},
+    {"billId": "B2", "instId": "BTC-USDT-SWAP", "type": "8", "subType": "173", "pnl": "-7.3505792491136351",
+     "fee": "0", "sz": "0", "ordId": "", "ts": "1796342803869"},
+    {"billId": "B3", "instId": "ETH-USDT-SWAP", "type": "8", "subType": "173", "pnl": "-99",
+     "fee": "0", "sz": "0", "ordId": "", "ts": "1796342803869"},
+    {"billId": "B4", "instId": "BTC-USDT-SWAP", "type": "2", "subType": "6", "pnl": "500", "fee": "-1",
+     "sz": "4.26", "ordId": "O-LATE", "ts": "1796374482000"},
+]
+
+
+def _no_local(monkeypatch):
+    monkeypatch.setattr(D.settings, "read_jsonl", lambda p: [])
+    monkeypatch.setattr(D.settings, "read_json", lambda p, d=None: {})
+    monkeypatch.setattr(D, "paper_trades", lambda: [])
+    from desk import demo_exec
+    monkeypatch.setattr(demo_exec, "reg", lambda: {"positions": {}, "triggers": {}, "watch": {}})
+
+
+def test_bills_caliber_adl_no_close_leg(monkeypatch):
+    _no_local(monkeypatch)
+    out = D.closed_trades([ADL_ROW], ADL_CTS, use_cache=False, bills=ADL_BILLS)
+    assert len(out) == 1
+    t = out[0]
+    assert t["trade_id"] == "DEMO-4154186450949845000-1796306803869"
+    assert t["gross_pnl_usd"] == "0" and t["pnl_usd"] == "-7.802591" and t["pnl_pct"] == "-0.3452"
+    adj = t["bills_caliber_adjustment"]
+    assert adj["orig_gross_pnl_usd"] == 119.734116 and adj["orig_pnl_usd"] == 111.931525
+    assert adj["bills_window_total_usd"] == -7.802591 and adj["reason"] == "no_close_leg_in_bills_window"
+
+
+def test_bills_caliber_normal_close_untouched(monkeypatch):
+    # 有平仓腿的正常平仓不许误伤：ETH ROW 窗口内放一笔平空腿（subType=5），金额与账本一致
+    _no_local(monkeypatch)
+    bills = [
+        {"billId": "N0", "instId": "BTC-USDT-SWAP", "type": "8", "subType": "173", "pnl": "-1",
+         "fee": "0", "sz": "0", "ordId": "", "ts": "1792400000000"},
+        {"billId": "N1", "instId": "ETH-USDT-SWAP", "type": "2", "subType": "5", "pnl": "-201.65",
+         "fee": "-13.5", "sz": "54.5", "ordId": "O-CLOSE", "ts": "1792508233000"},
+    ]
+    out = D.closed_trades([ROW], ADL_CTS, use_cache=False, bills=bills)
+    assert len(out) == 1
+    assert out[0]["pnl_usd"] == "-215.150000" and "bills_caliber_adjustment" not in out[0]
+
+
+def test_bills_caliber_unavailable_keeps_original(monkeypatch):
+    # 账单取不到（API 路径 _api_bills 失败 → None）：保持原值、无审计字段
+    _no_local(monkeypatch)
+    monkeypatch.setattr(D, "_api_rows", lambda: [ADL_ROW])
+    monkeypatch.setattr(D, "_api_bills", lambda: None)
+    out = D.closed_trades(None, ADL_CTS, use_cache=False)
+    assert len(out) == 1
+    assert out[0]["pnl_usd"] == "111.931525" and "bills_caliber_adjustment" not in out[0]
+    # 显式传 rows 的离线路径不拉账单、不校正
+    out = D.closed_trades([ADL_ROW], ADL_CTS, use_cache=False)
+    assert out[0]["pnl_usd"] == "111.931525" and "bills_caliber_adjustment" not in out[0]
+
+
+def test_bills_caliber_api_path_applies(monkeypatch):
+    # API 现拉路径：rows 与 bills 都走 API → 校正生效（生产重建路径）
+    _no_local(monkeypatch)
+    monkeypatch.setattr(D, "_api_rows", lambda: [ADL_ROW])
+    monkeypatch.setattr(D, "_api_bills", lambda: ADL_BILLS)
+    out = D.closed_trades(None, ADL_CTS, use_cache=False)
+    assert len(out) == 1 and out[0]["pnl_usd"] == "-7.802591"
+    assert out[0]["bills_caliber_adjustment"]["orig_pnl_usd"] == 111.931525
+
+
+def test_bills_caliber_archive_not_covering_keeps_original(monkeypatch):
+    # 账单归档未覆盖该仓（最早账单晚于开仓时刻，保留期外）→ 数据不全，保持原值
+    _no_local(monkeypatch)
+    bills = [{"billId": "L1", "instId": "BTC-USDT-SWAP", "type": "8", "subType": "173", "pnl": "-3",
+              "fee": "0", "sz": "0", "ordId": "", "ts": "1796400000000"}]
+    out = D.closed_trades([ADL_ROW], ADL_CTS, use_cache=False, bills=bills)
+    assert len(out) == 1
+    assert out[0]["pnl_usd"] == "111.931525" and "bills_caliber_adjustment" not in out[0]
+
+
 def test_review_candidates_merges_paper_and_demo(monkeypatch):
     from desk import ledger
     paper = [{"trade_id": "P9", "status": "closed"}, {"trade_id": "P8", "status": "open"}, {"trade_id": "P7", "status": "closed"}]

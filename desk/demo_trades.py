@@ -8,6 +8,9 @@
      triggered_ms 为交易所时刻，平仓后仍保留）、旧纸面账本 trades.csv（含归档，补单仓沿用其 signal_id）、
      demo_ws_events.jsonl（止损/止盈触发）。
   3) 转换结果缓存到 state/ledger/demo_closed.json；API 不可用时用缓存（离线也能复盘已见过的平仓）。
+  4) 账单口径校正（2026-12-05 用户决定）：ADL 等平仓在 bills-archive 里没有平仓腿，positions-history
+     的 realizedPnl/pnl 是价格差口径、与账单对不上。转换时按每日对账（scripts/reconcile_daily.py）
+     同款窗口口径核对 bills：窗口内无平仓腿的条目改按账单口径记账（见 _apply_bills_caliber）。
 trade_id = DEMO-<posId>-<cTime>：OKX 会复用 posId（同一 posSide 多次开平），加开仓毫秒时间戳保证稳定唯一。
 """
 from __future__ import annotations
@@ -187,6 +190,110 @@ def _api_rows() -> list[dict]:
     return demo_exec.positions_history()   # R5：翻页取全
 
 
+# ------------------------------------------------------------------ 账单口径校正（2026-12-05 用户决定）
+# 背景：2026-12-04 BTC 空单被 ADL 平仓，bills-archive 里该仓窗口只有资金费与开仓手续费
+# （合计 -7.80）、没有平仓腿——ADL 的已实现盈亏在账单侧不落袋；而 positions-history 按价格差
+# 记了 +111.93，每晚对账因此差 -119.73。用户定：这类「账单无平仓腿」的平仓，账本按账单口径记。
+# 判定与金额一律与 scripts/reconcile_daily.py 同款：窗口 = 同币种、开仓 < ts <= 平仓 + 120s
+# （开仓手续费窗口下限放宽 120s）；平仓腿 = type=2 且 subType∈{5,6}；资金费 = type=8 取 pnl；
+# 开仓成交 = type=2 且 subType∈{3,4} 只取 fee。
+# fail-soft：账单取不到、或账单归档未覆盖该仓开仓时刻（保留期外）→ 保持原值，等下次重建再校，
+# 绝不中断转换、绝不把缓存搞坏。
+BILLS_BEGIN_MS = int(_dt.datetime(2026, 10, 19, tzinfo=_dt.timezone.utc).timestamp() * 1000)  # 与对账脚本回溯起点一致
+BILLS_SLACK_MS = 120_000    # 与对账脚本 SLACK_MS 一致
+_BILLS_UNSET = object()     # closed_trades 的 bills 参数哨兵：未传 ≠ 显式传 None（不校正）
+
+
+def _api_bills() -> list[dict] | None:
+    """bills-archive 全量翻页（与 reconcile_daily.fetch_bills 同口径：before 向后翻、billId 去重、
+    50011 退避重试）。任何失败/不完整 → 返回 None（本场不校正，保持原口径）。"""
+    import time
+    from desk import okx_demo as X
+    try:
+        out, seen, before = [], set(), None
+        for _ in range(60):
+            kw = {"instType": "SWAP", "begin": str(BILLS_BEGIN_MS), "limit": "100"}
+            if before:
+                kw["before"] = before
+            page = None
+            for attempt in range(4):
+                try:
+                    page = X.get("/api/v5/account/bills-archive", **kw).get("data") or []
+                    break
+                except Exception as e:
+                    if "50011" not in str(e) or attempt == 3:
+                        raise
+                    time.sleep(2 ** attempt)
+            time.sleep(0.25)
+            new = [b for b in page if b.get("billId") not in seen]
+            for b in new:
+                seen.add(b["billId"])
+            out.extend(new)
+            if len(page) < 100 or not new:
+                break
+            before = page[0]["billId"]
+        return out
+    except Exception:
+        return None
+
+
+def _bills_windows(bills: list[dict]):
+    """账单拆三类（与对账脚本 bills_side 同口径）：平仓腿只记 (inst, ts) 判存在，
+    资金费记金额、开仓成交记手续费；used 标记供逐仓消费（与对账脚本同序归属）。"""
+    legs, funding, opens = [], [], []
+    for b in bills:
+        typ, sub = str(b.get("type")), str(b.get("subType"))
+        try:
+            ts = int(b["ts"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if typ == "2" and sub in ("5", "6"):
+            legs.append({"inst": b["instId"], "ts": ts, "used": False})
+        elif typ == "2" and sub in ("3", "4"):
+            opens.append({"inst": b["instId"], "ts": ts, "fee": _f(b.get("fee"), 0) or 0, "used": False})
+        elif typ == "8":
+            funding.append({"inst": b["instId"], "ts": ts, "amt": _f(b.get("pnl"), 0) or 0, "used": False})
+    return legs, funding, opens
+
+
+def _apply_bills_caliber(trades: list[dict], bills: list[dict]) -> None:
+    """就地校正一批新转换的 trade：窗口内无平仓腿 → gross 记 0、pnl 记窗口账单合计
+    （资金费 + 开仓手续费），原始计算值保留在 bills_caliber_adjustment 审计字段。
+    按平仓时间升序逐仓消费账单（与对账脚本同序，避免重叠窗口重复归属）。"""
+    if not bills:
+        return
+    try:
+        oldest = min(int(b["ts"]) for b in bills)
+    except (KeyError, TypeError, ValueError):
+        return
+    legs, funding, opens = _bills_windows(bills)
+    for t in sorted(trades, key=lambda x: x["exit_time"]):
+        c_ms = int(t["trade_id"].rsplit("-", 1)[-1])
+        u_ms = _ms(t["exit_time"]) or 0
+        if not u_ms or oldest > c_ms:
+            continue          # 账单归档未覆盖该仓窗口（保留期外/数据不全）→ 保持原值
+        inst = t["inst_id"]
+        w_legs = [g for g in legs if not g["used"] and g["inst"] == inst
+                  and c_ms < g["ts"] <= u_ms + BILLS_SLACK_MS]
+        w_fund = [f for f in funding if not f["used"] and f["inst"] == inst
+                  and c_ms < f["ts"] <= u_ms + BILLS_SLACK_MS]
+        w_open = [o for o in opens if not o["used"] and o["inst"] == inst
+                  and c_ms - BILLS_SLACK_MS < o["ts"] <= u_ms + BILLS_SLACK_MS]
+        for g in w_legs + w_fund + w_open:
+            g["used"] = True
+        if w_legs:
+            continue          # 有平仓腿：正常平仓，positions-history 口径与账单一致，不动
+        total = sum(f["amt"] for f in w_fund) + sum(o["fee"] for o in w_open)
+        margin = (_f(t["notional_usd"], 0) or 0) / (_f(t["leverage"], 1) or 1)
+        t["bills_caliber_adjustment"] = {"orig_gross_pnl_usd": _f(t["gross_pnl_usd"]),
+                                         "orig_pnl_usd": _f(t["pnl_usd"]),
+                                         "bills_window_total_usd": round(total, 6),
+                                         "reason": "no_close_leg_in_bills_window"}
+        t["gross_pnl_usd"] = "0"
+        t["pnl_usd"] = f"{total:.6f}"
+        t["pnl_pct"] = f"{total / margin * 100:.4f}" if margin else "0"
+
+
 def _ct_val(inst, cache) -> float:
     if inst in cache:
         return cache[inst]
@@ -201,12 +308,16 @@ def drop_excluded(cache: dict) -> dict:
     return {k: v for k, v in cache.items() if not excluded_trades.is_excluded(k)}
 
 
-def closed_trades(rows: list[dict] | None = None, ct_vals: dict | None = None, use_cache=True) -> list[dict]:
-    """模拟盘已平仓交易（不含冒烟测试单）。rows=None 时只读调用 OKX 模拟盘；失败则退回缓存。"""
+def closed_trades(rows: list[dict] | None = None, ct_vals: dict | None = None, use_cache=True,
+                  bills=_BILLS_UNSET) -> list[dict]:
+    """模拟盘已平仓交易（不含冒烟测试单）。rows=None 时只读调用 OKX 模拟盘；失败则退回缓存。
+    bills：账单口径校正用的 bills-archive 原始行；未传时仅在 rows 走 API 现拉路径时顺带拉取
+    （显式传 rows 的离线/测试路径不碰网络），拉不到（None）则本场不校正、保持原口径。"""
     from desk import demo_exec, okx_demo as X
     from desk import excluded_trades
     cache = settings.read_json(CACHE, {}) if use_cache else {}
-    if rows is None:
+    fetched = rows is None
+    if fetched:
         try:
             rows = _api_rows()
         except Exception:
@@ -216,6 +327,7 @@ def closed_trades(rows: list[dict] | None = None, ct_vals: dict | None = None, u
     el = settings.read_json(settings.STATE / "ledger" / "entry_limit.json", {})
     entries = list(((el or {}).get("entries") or {}).values())
     reg, papers, cts = demo_exec.reg(), paper_trades(), dict(ct_vals or {})
+    batch = []
     for row in rows:
         if str(row.get("type")) in ("1", "4") or not row.get("uTime"):
             continue          # 部分平仓：等全部平掉后作为一笔复盘
@@ -226,6 +338,11 @@ def closed_trades(rows: list[dict] | None = None, ct_vals: dict | None = None, u
         if excluded_trades.is_excluded(t["trade_id"]):
             continue          # 用户排除的交易：不进缓存、不复盘、不记账
         cache[t["trade_id"]] = t
+        batch.append(t)
+    if bills is _BILLS_UNSET:
+        bills = _api_bills() if fetched else None
+    if bills:
+        _apply_bills_caliber(batch, bills)
     cache = drop_excluded(cache)
     if use_cache:
         settings.write_json(CACHE, cache)
