@@ -92,6 +92,65 @@ def record_closed(cfg, trades) -> list[dict]:
     return out
 
 
+def _rewrite(rows) -> None:
+    """整表原子重写（口径自愈用）：先写临时文件再 os.replace，写一半失败也不伤原文件。"""
+    import json
+    import os
+    PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PATH.with_name(PATH.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
+    os.replace(tmp, PATH)
+
+
+def sync_with_closed(cfg, closed=None) -> list[dict]:
+    """账本口径自愈（2026-12-06 用户决定）：平仓账本（demo_closed.json）里的 pnl 后续被校正
+    （如 2026-12-05 账单口径校正把 ADL 平仓改按账单记账）时，把已落盘的交易经理台账行同步对齐——
+    record_closed 按 trade_id 幂等跳过已存在的行，校正值原本传不过来，日报战绩会一直停在旧数。
+    判定：台账行已存在、其 trade_id 在平仓账本里有对应条目、且 |pnl_usd 差| > 0.01。
+    动作：用 entry_of 对平仓账本条目重算 pnl_usd / pnl_pct / realized_rr 后覆盖该行，
+    行内留 bills_caliber_sync 审计标记（old_pnl_usd / new_pnl_usd / synced_at）；其余字段一律不动，
+    平仓账本里没有的行不碰（排除清单的交易不在平仓账本里，自然不会被对齐或复活）。
+    幂等（对齐后差值归零，重复跑不再改）；fail-soft（任何异常只打日志、返回已同步清单，
+    绝不抛错、绝不写坏台账文件）。closed 缺省读 demo_closed.json 缓存，也可传 list/dict（测试用）。
+    返回本次实际同步过的行。"""
+    changed = []
+    try:
+        if not enabled(cfg):
+            return []
+        rows = read()
+        if not rows:
+            return []
+        if closed is None:
+            from desk import demo_trades
+            closed = settings.read_json(demo_trades.CACHE, {}) or {}
+        by_id = {}
+        for t in (closed.values() if isinstance(closed, dict) else closed or []):
+            if isinstance(t, dict) and t.get("trade_id"):
+                by_id[t["trade_id"]] = t
+        decs = None
+        for row in rows:
+            t = by_id.get(row.get("trade_id"))
+            if t is None:
+                continue          # 平仓账本无对应条目：不动
+            new_pnl, old_pnl = _f(t.get("pnl_usd")), _f(row.get("pnl_usd"))
+            if new_pnl is None or old_pnl is None or abs(new_pnl - old_pnl) <= 0.01:
+                continue          # 已一致（含 0.01 内舍入差）：不动，保证幂等
+            decs = settings.read_jsonl(DECISIONS) if decs is None else decs
+            fresh = entry_of(t, decs)
+            row["bills_caliber_sync"] = {"old_pnl_usd": old_pnl, "new_pnl_usd": fresh["pnl_usd"],
+                                         "synced_at": settings.now_str()}
+            row["pnl_usd"], row["pnl_pct"], row["realized_rr"] = \
+                fresh["pnl_usd"], fresh["pnl_pct"], fresh["realized_rr"]
+            changed.append(row)
+        if changed:
+            _rewrite(rows)
+    except Exception as e:
+        print(f"[ta-desk] 交易经理台账口径自愈失败（跳过，不影响场次）：{type(e).__name__}: {e}", flush=True)
+    return changed
+
+
 def stats(rows=None) -> dict:
     rows = read() if rows is None else rows
     n = len(rows)

@@ -143,6 +143,7 @@ def main(argv=None):
     try:   # 方案一 B：平仓盈亏记到交易经理账本（幂等；只写本地文件）
         from desk import tm_ledger
         tm_ledger.record_closed(cfg, today_closed)
+        tm_ledger.sync_with_closed(cfg)   # 口径自愈（2026-12-06 用户决定）：平仓账本后续校正（如账单口径）同步到已落盘行，fail-soft 不中断场次
     except Exception as e:
         errors.append(f"写交易经理账本失败：{type(e).__name__}: {e}")
     if stop and today_closed:
