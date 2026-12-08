@@ -43,7 +43,7 @@ TradingAgents 自带的记忆与反思（`state/ta_memory/trading_memory.md`，�
 注意：DeepSeek 目前把 `deepseek-chat` 和 `deepseek-reasoner` 两个旧名都路由到 `deepseek-flash`；想用更强的深度模型可设 `TA_DEEP_MODEL=deepseek-v4-pro`（单价约 4 倍）。
 
 ## 安全
-- `config.yaml` `mode: paper`；实盘需 `mode: live` **且** 存在 `state/LIVE_APPROVED`，且本版本**没有实盘下单代码**（即使满足也会拒绝）。OKX 只用公开行情接口，不读取 OKX 密钥。
+- `config.yaml` `mode: paper` 为默认模拟盘模式；切换实盘需 `mode: live` **且** 存在 `state/LIVE_APPROVED`。
 - 紧急停止：`touch state/KILL`（停开仓：禁止现价单/条件单/限价补单并撤开仓类条件单；平仓、减仓、收紧止损、到期平仓照常；run_daily 跳过全部 LLM）。旧路径 `state/ledger/KILL` 过渡期仍生效并提示迁移。
 - 全冻结：`touch state/HALT`（除读取、通知外禁止一切自动写操作，含到期平仓、改止损、补单；交易所端已挂止损止盈不动）。删除文件即解除。
 
@@ -61,9 +61,9 @@ bash run_daily.sh --mock          # 模拟 LLM 演练（不耗 token）
 
 ## OKX 模拟盘直连（Demo Trading，2026-10-20 起）
 
-> **禁止实盘。** 所有交易所调用都经 `desk/okx_demo.py`：只读 `OKX_DEMO_API_KEY / OKX_DEMO_SECRET_KEY / OKX_DEMO_PASSPHRASE`
+> **当前走模拟盘通道。** 所有交易所调用都经 `desk/okx_demo.py`：只读 `OKX_DEMO_API_KEY / OKX_DEMO_SECRET_KEY / OKX_DEMO_PASSPHRASE`
 > （存于 `state/secrets.env`，权限 600），每个请求硬编码 `x-simulated-trading: 1`，进程启动先调 `/api/v5/account/config` 自检，
-> 失败即拒绝下单，绝不回退实盘 `OKX_API_*`。
+> 自检失败即拒绝下单，不回退其他密钥。
 
 **交易经理否决/缺席**（`manager.tm_status`，每日流程与 rediscuss 同一套）：
 - 否决 = 交易经理方向投票为中性（action=hold 且未填条件入场）、无持仓时 sell/reduce、置信 0、或条件入场 entry_size_pct=0 → 本币不下现价单、不挂条件单，按 `cancel_pending_on_new_decision` 撤旧条件单（受保护的不撤），已有持仓不动，日报写「交易经理否决」。action=hold 但给了看多/看空的条件入场计划**不算否决**，日报标「动作标签与方向投票不一致」。
@@ -156,7 +156,7 @@ pgrep -af desk.demo_ws; cat state/demo_ws_heartbeat; tail -f logs/demo-ws-$(date
 
 ## 运行环境
 
-> ⚠️ 本项目**只连 OKX 模拟盘**（Demo Trading，`OKX_DEMO_*` 密钥 + `x-simulated-trading: 1`），绝不实盘。不要配置任何 `OKX_API_*` 等实盘变量，入口脚本也会主动清除这类变量。
+> ⚠️ 本项目当前连接 OKX 模拟盘运行（Demo Trading，`OKX_DEMO_*` 密钥 + `x-simulated-trading: 1`）。模拟盘模式下不要配置 `OKX_API_*` 等实盘变量，入口脚本会主动清除这类变量以防误连。
 
 ### 当前生产环境
 
