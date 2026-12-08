@@ -223,7 +223,8 @@ def validate(cfg, call: OrderToolCall, ctx: dict) -> list[str]:
     # 3.6) 移动止损退出标记（2026-11-14 用户批准，desk/trailing_stop.py）：趋势市生效（方向一致、强度
     #      strong/moderate）、非末段衰竭的新入场（open，或无持仓时的 pending/replace_pending）→ 该仓位
     #      改用移动止损退出。此处只把计划止盈与开仓 ATR 记进 ctx（执行层据此不挂固定止盈单）；
-    #      TM 的计划止盈仍照常过下面 §4 的 RR 等全部硬护栏校验，一项不改。加仓腿/keep_pending 不在范围。
+    #      TM 的计划止盈仍过下面 §4 的其余硬护栏校验；RR≥min_rr 对移动止损单仅记录不拦截
+    #      （2026-12-08 用户批准，见 §4）。加仓腿/keep_pending 不在范围。
     if a in ("open", "pending", "replace_pending") and not (a != "open" and pos):
         from desk import demo_exec as _DX
         if (_DX.ecfg(cfg)["trailing_stop"].get("enabled") and tr.get("enabled") and tr.get("active")
@@ -319,7 +320,15 @@ def validate(cfg, call: OrderToolCall, ctx: dict) -> list[str]:
             rr = sizing.rr_ratio(call.side, px, sl, tp)
             if rr is None or rr + 1e-12 < min_rr:
                 need = px + sg * min_rr * abs(px - sl)
-                errs.append(f"[RR] 盈亏比 {('无效' if rr is None else f'{rr:.2f}')} < {min_rr:g}；按此止损，止盈至少 {need:.6g}（或收紧止损）")
+                if "_trailing_exit" in ctx:
+                    # 移动止损退出单（§3.6 已标记）：计划止盈不挂单、只作激活线基准，RR 仅记录不拦截
+                    # （2026-12-08 用户批准，交易大师改进第 2 条）。固定止盈单/加仓腿/keep_pending 照常硬拦。
+                    ctx.setdefault("_gate_notes", []).append(
+                        f"[RR] 本单走移动止损退出，计划止盈仅作激活线基准：盈亏比 "
+                        f"{('无效' if rr is None else f'{rr:.2f}')} < {min_rr:g} 仅记录不拦截"
+                        f"（2026-12-08 用户批准，RR_MIN 对移动止损入场单改记录制）")
+                else:
+                    errs.append(f"[RR] 盈亏比 {('无效' if rr is None else f'{rr:.2f}')} < {min_rr:g}；按此止损，止盈至少 {need:.6g}（或收紧止损）")
         if errs:
             return errs
     # 5) 冷却、价格漂移（现价单）
@@ -616,7 +625,11 @@ def instructions(ctx: dict, cfg=None) -> str:
              "keep_pending keeps the original size: size fields (risk_scale, margin_pct) have no effect; do not fill them (filled values are ignored and noted in the receipt).",
              "Intent written in reason/rationale is never executed; actions must go through the action field (e.g. reduce, or changing new_tp). "
              "No to-dos like 'partial take-profit (handle separately)' or 'adjust later' in the rationale: there is no follow-up execution mechanism.",
-             "A passed pre-check executes immediately, no confirmation back to you; a rejection returns this call's contracts, notional, margin, stop-loss amount and % of equity with the reasons."]
+             "A passed pre-check executes immediately, no confirmation back to you; a rejection returns this call's contracts, notional, margin, stop-loss amount and % of equity with the reasons.",
+             "Stop placement: set the stop at the structural invalidation level — beyond the swing/structure level whose break proves the idea wrong — "
+             "not at a formula distance from entry. If that structural level lies farther than the 8% hard cap from entry, do NOT compress the stop "
+             "into the noise band to fit the cap: veto the trade instead, or shrink the size so the structural stop fits the risk budget. "
+             "A stop compressed inside the noise band gets swept by ordinary fluctuation; that is a placement error, not prudence."]
     lines += baseline_lines(cfg, ctx)
     if ex:
         lines.append(f"Existing conditional order for this coin: {ex.get('algoId')} {ex.get('side')} trigger {ex.get('trigger_px')} stop {ex.get('stop_loss')} "
@@ -625,6 +638,9 @@ def instructions(ctx: dict, cfg=None) -> str:
     if pos:
         lines.append(f"Existing position in this coin: {pos.get('side')} avg {pos.get('avg_px')} stop {pos.get('sl_px')} take-profit {pos.get('tp_px')}; "
                      "the stop only tightens; same-direction adds use add (market) or pending (conditional add).")
+        lines.append("Pyramiding is explicitly allowed: when this existing position is in profit and the trend case strengthens, you may add ONCE "
+                     "in the same direction (add at market, or pending as a conditional add) — the usual hard guardrails apply to the combined "
+                     "position (margin, total notional, per-trade risk, a stop on the add leg). It is an option, never an obligation.")
         _mode = None
         try:
             from desk import demo_exec as _DX2
@@ -702,14 +718,16 @@ def instructions(ctx: dict, cfg=None) -> str:
             if _DX.ecfg(cfg)["trailing_stop"].get("enabled"):
                 lines.append("Exit mode of a NEW position (code-decided at entry, not yours to choose): when this session's regime judgment is active and the stage is not late_exhaustion, "
                              "your NEW position (a fresh open while this coin has NO position) exits by trailing stop, no fixed take-profit order; "
-                             "your take_profit serves only the RR check and the trailing activation line, so still give levels at RR>=1.5 as usual; "
+                             "your take_profit serves only as the trailing activation-line reference (the RR>=1.5 check is record-only for trailing exits: "
+                             "a plan take-profit below RR 1.5 is noted, never rejected), so give a sensible plan level as usual; "
                              "late_exhaustion or no trend keeps the fixed take-profit. "
                              "Conditional ADD orders placed while this coin has a position do NOT use the trailing stop: fixed take-profit, really on the exchange; "
                              "never describe an add-on order as trailing-stop in your rationale.")
             if _DX.ecfg(cfg)["breakeven_lock"].get("enabled"):
                 lines.append("Breakeven lock (code-decided, not yours to choose): when your NEW position keeps the fixed take-profit "
                              "(a fresh open while this coin has NO position; not late_exhaustion, not a conditional add, not a trailing-stop position), "
-                             "the watch script moves its stop to the entry price once unrealized profit reaches 1R (the ORIGINAL stop distance, "
+                             f"the watch script moves its stop to the entry price once unrealized profit reaches "
+                             f"{float(_DX.ecfg(cfg)['breakeven_lock'].get('trigger_r', 1.5)):g}R (the ORIGINAL stop distance, "
                              "frozen at placement). It only ever tightens, never loosens, and your take-profit stays as placed.")
         except Exception:
             pass

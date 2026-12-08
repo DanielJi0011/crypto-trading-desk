@@ -218,6 +218,16 @@ def check(cfg, positions=None, halt=False, now=None, schedule=None, sltp=None, p
                 X.log_event("rr_recheck_ok", inst_id=rec["inst_id"], pos_key=k, fill=fill, sl=sl, tp=tp,
                             rr=round(rr, 4), min_rr=mrr)
                 continue
+            if tp_from_plan and rr is not None:
+                # 移动止损仓位：RR 仅记录不拦截（2026-12-08 用户批准，与下单校验 §4 同口径）——计划止盈
+                # 不挂单、只作激活线基准，RR 不足不触发再讨论。rr 无法计算（点位无效）仍走原再讨论路径。
+                rec["status"] = "ok"
+                rec["note"] = "trailing_rr_record_only"
+                X.log_event("rr_recheck_ok", inst_id=rec["inst_id"], pos_key=k, fill=fill, sl=sl, tp=tp,
+                            rr=round(rr, 4), min_rr=mrr, tp_source="plan_trailing",
+                            note="移动止损仓位 RR 仅记录不拦截")
+                changed = True
+                continue
             if halt:
                 continue   # 只登记不触发：保持 pending，HALT 解除后补触发
             plan = (planned or planned_for)(rec["inst_id"], rec["side"], _reg_meta(rec["inst_id"]))

@@ -37,7 +37,7 @@ def test_tool_output_cap_unit():
 
     w = cap_tool_output(big_tool)
     out = w.invoke({"symbol": "BTC-USD"})
-    assert len(out) <= TOOL_OUTPUT_CAP + 200 and "已截断" in out
+    assert len(out) <= TOOL_OUTPUT_CAP + 200 and "[tool output truncated" in out
     assert w.name == big_tool.name and w.args_schema is big_tool.args_schema
     assert cap_tool_output(w) is w                      # 幂等
     assert cap_tool_output(small_tool).invoke({"symbol": "BTC-USD"}) == "short"   # 短结果原样

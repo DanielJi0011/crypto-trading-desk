@@ -34,7 +34,7 @@ def ecfg(cfg) -> dict:
 
 TRAILING_DEFAULTS = {"enabled": False, "activation_frac_of_tp": 0.5, "trail_atr_mult": 1.0}
 
-BREAKEVEN_DEFAULTS = {"enabled": False, "trigger_r": 1.0}
+BREAKEVEN_DEFAULTS = {"enabled": False, "trigger_r": 1.5}
 
 
 ENTRY_LIMIT_DEFAULTS = {"enabled": True, "offset_pct": 0.1, "timeout_minutes": 3, "ws_check_secs": 20}

@@ -58,8 +58,8 @@ def _reg(judge="default", cfg=None):
 # ---------------- 配置 ----------------
 
 def test_ecfg_breakeven_defaults_and_config():
-    assert DX.ecfg({})["breakeven_lock"] == {"enabled": False, "trigger_r": 1.0}
-    assert DX.ecfg(settings.load_config())["breakeven_lock"] == {"enabled": True, "trigger_r": 1.0}
+    assert DX.ecfg({})["breakeven_lock"] == {"enabled": False, "trigger_r": 1.5}
+    assert DX.ecfg(settings.load_config())["breakeven_lock"] == {"enabled": True, "trigger_r": 1.5}
     assert BE.enabled(settings.load_config()) and not BE.enabled({})
 
 
@@ -192,28 +192,32 @@ def _pos(price, sl=103.0, avg=100.0, inst=INST):
 def test_check_locks_and_moves_stop_to_entry():
     _seed_reg()
     moves = []
-    lines = BE.check(_cfg(), positions=[_pos(96.9)], move=lambda c, p, ns: moves.append(ns) or (True, "ok"))
+    lines = BE.check(_cfg(), positions=[_pos(95.4)], move=lambda c, p, ns: moves.append(ns) or (True, "ok"))
     assert moves == [100.0] and any("保本锁上锁" in ln for ln in lines)
     b = DX.reg()["positions"][INST]["breakeven"]
     assert b["locked"] is True and b["lock_px"] == 100.0 and b["locked_at"]
 
 
-def test_check_not_triggered_below_1r():
+def test_check_not_triggered_below_trigger():
+    # 触发线 = 1.5R = 4.5（2026-12-08 起）：走出 3.1（>旧 1R）也不触发
     _seed_reg()
     moves = []
+    lines = BE.check(_cfg(), positions=[_pos(96.9)], move=lambda c, p, ns: moves.append(ns) or (True, "ok"))
+    assert moves == [] and lines == []
+    _seed_reg()
     lines = BE.check(_cfg(), positions=[_pos(97.5)], move=lambda c, p, ns: moves.append(ns) or (True, "ok"))
     assert moves == [] and lines == []
     assert DX.reg()["positions"][INST]["breakeven"]["locked"] is False
 
 
 def test_check_r_frozen_ignores_tightened_stop():
-    # TM 已把止损从原始 103 收紧到 101：触发仍按冻结 R=3 判定（现价 96.9 走出 3.1 ≥ 3 → 触发），
+    # TM 已把止损从原始 103 收紧到 101：触发仍按冻结 R=3 判定（触发线 1.5×3=4.5，现价 95.4 走出 4.6 ≥ 4.5 → 触发），
     # 且上锁目标仍是入场价 100（比现止损 101 更紧，照常改单）。若按现止损重算 R=1 会更早误触发。
     _seed_reg()
     moves = []
-    BE.check(_cfg(), positions=[_pos(96.9, sl=101.0)], move=lambda c, p, ns: moves.append(ns) or (True, "ok"))
+    BE.check(_cfg(), positions=[_pos(95.4, sl=101.0)], move=lambda c, p, ns: moves.append(ns) or (True, "ok"))
     assert moves == [100.0]
-    # 反面：现价 98（走出 2.0）——按冻结 R=3 未触发；若按收紧后 R=1 则会误判触发
+    # 反面：现价 98（走出 2.0）——按冻结口径（线 4.5）未触发；若按收紧后 R=1（线 1.5）则会误判触发
     _seed_reg()
     moves2 = []
     BE.check(_cfg(), positions=[_pos(98.0, sl=101.0)], move=lambda c, p, ns: moves2.append(ns) or (True, "ok"))
@@ -223,7 +227,7 @@ def test_check_r_frozen_ignores_tightened_stop():
 def test_check_already_tighter_marks_locked_without_move():
     _seed_reg()
     moves = []
-    lines = BE.check(_cfg(), positions=[_pos(96.0, sl=99.0)], move=lambda c, p, ns: moves.append(ns) or (True, "ok"))
+    lines = BE.check(_cfg(), positions=[_pos(95.4, sl=99.0)], move=lambda c, p, ns: moves.append(ns) or (True, "ok"))
     assert moves == [] and any("已紧于入场价" in ln for ln in lines)
     b = DX.reg()["positions"][INST]["breakeven"]
     assert b["locked"] is True and b.get("already_tighter") is True
@@ -250,7 +254,7 @@ def test_check_ignores_trailing_and_unmarked_positions():
 
 def test_check_move_failure_alerts_and_retries():
     _seed_reg()
-    lines = BE.check(_cfg(), positions=[_pos(96.0)], move=lambda c, p, ns: (False, "amend 失败"))
+    lines = BE.check(_cfg(), positions=[_pos(95.4)], move=lambda c, p, ns: (False, "amend 失败"))
     assert any("上锁失败" in ln and "告警" in ln for ln in lines)   # 失败必须告警、不得静默
     assert DX.reg()["positions"][INST]["breakeven"]["locked"] is False   # 状态不前进，下轮重试
 

@@ -26,17 +26,18 @@ execution:
 
   # 移动止损替代固定止盈（desk/trailing_stop.py；2026-11-14 用户批准）：本场 LLM 行情判定生效（方向与订单一致、
   # 强度 strong/moderate）且阶段非 late_exhaustion 时，新开仓位不挂固定止盈单，改用移动止损退出；TM 的计划止盈
-  # 照常用于下单 RR≥1.5 等全部硬护栏校验与激活线计算，一项不改。late_exhaustion / 非趋势 / 判定失败保持固定止盈。
+  # 用于激活线计算；下单 RR 对移动止损单仅记录不拦截（2026-12-08 用户批准，交易大师改进第 2 条），其余硬护栏
+  # 不变。late_exhaustion / 非趋势 / 判定失败保持固定止盈。
   trailing_stop:
     enabled: true                       # 开关：false=全部仓位固定止盈（改动前行为）
     activation_frac_of_tp: 0.5          # 激活线：价格向有利方向走出「计划止盈距离」的这一比例后，移动止损开始跟踪
     trail_atr_mult: 1.0                 # 跟踪距离 = 该倍数 × 开仓时 ATR14（日线口径，与止损标尺同源）
-  # 保本锁（desk/breakeven_lock.py；2026-11-20 用户批准）：固定止盈核心仓（非移动止损、开仓时非末段衰竭、
-  # 非条件加仓腿）的浮盈达到 1R（开仓原始止损距离，下单时冻结、禁止用收紧后的现止损重算）后，demo_watch
+  # 保本锁（desk/breakeven_lock.py；2026-11-20 用户批准，触发线 2026-12-08 用户批准由 1R 放宽至 1.5R）：固定止盈核心仓（非移动止损、开仓时非末段衰竭、
+  # 非条件加仓腿）的浮盈达到 1.5R（开仓原始止损距离，下单时冻结、禁止用收紧后的现止损重算）后，demo_watch
   # 把止损移到入场价正点位（只进不退）；保本出场记独立原因 breakeven_lock、不进止损披露、唤醒再讨论。
   breakeven_lock:
     enabled: true                       # 开关：false=不标记资格、不上锁（改动前行为）
-    trigger_r: 1.0                      # 触发线：浮盈达到该倍数 × R（原始止损距离）时上锁
+    trigger_r: 1.5                      # 触发线：浮盈达到该倍数 × R（原始止损距离）时上锁（2026-12-08 用户批准由 1.0 放宽至 1.5）
   # 移动止损仓位持有期自动续期（desk/expiry.py trailing_extend_check；2026-11-15 用户批准，决策 4）：exit_mode=trailing
   # 的持仓到期时，若该币最新存档行情判定（代码门后的生效阶段）仍为与持仓同向、强度 strong/moderate、非 late_exhaustion
   # 的趋势，自动续一期（horizon_days），不触发到期复核；判定转弱/衰竭/反向/失败 → 走原到期路径。每次到期重新核对
@@ -188,7 +189,7 @@ risk:
   max_price_drift_atr: 0.5              # D1 第 3 点：执行前最新价偏离分析价 > 0.5×ATR14 → 不执行（price_drift_skip）
   max_daily_bar_age_days: 2             # D1 第 2 点：最近一根已收盘日线（UTC）距今超过 2 天视为过期，不开仓（data_stale_no_trade）
   stop_cooldown_hours: 0                # L6：2026-11-05 用户决定由 24 改 0——取消止损后同向硬冷却，改信息披露制（最近一次止损写进交易经理提示词，是否同向重开由交易经理知情后自行决定，见 desk/stop_cooldown.describe）；止损记录照常写入 state/stop_cooldown.json 供披露；改回 >0 即恢复硬拦截
-  min_rr_after_adjust: 1.5               # 开仓/早晚场调点后盈亏比 RR=止盈距/止损距（相对入场或持仓均价）不得低于 1.5；TM new_stop/new_tp 同一护栏
+  min_rr_after_adjust: 1.5               # 开仓/早晚场调点后盈亏比 RR=止盈距/止损距（相对入场或持仓均价）不得低于 1.5；TM new_stop/new_tp 同一护栏；例外：移动止损退出单仅记录不拦截（2026-12-08 用户批准）
 
 # 2026-10-30 用户决定：是否加仓由交易经理权衡后决定
 add_position:

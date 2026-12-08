@@ -17,16 +17,16 @@ def reg(monkeypatch):
 
 def test_with_pending(reg):
     b = analysis.pending_brief(BK_DEMO)
-    assert "## 当前挂着的条件单" in b and "不要重复" in b
-    for s in ("ETH-USDT-SWAP", "做空", "触发价 2600", "张数 12", "止损 2680", "止盈 2400", "到期 2026-10-26 08:00:00+0800"):
+    assert "## Pending conditional orders" in b and "pending=keep" in b
+    for s in ("ETH-USDT-SWAP", "short", "trigger 2600", "12 contracts", "stop 2680", "take-profit 2400", "expires 2026-10-26 08:00:00+0800"):
         assert s in b, s
 
 
 def test_no_pending(monkeypatch):
     monkeypatch.setattr(demo_exec, "reg", lambda: {"triggers": {}})
-    assert analysis.pending_brief({**BK_DEMO, "triggers": []}).endswith("- 无")
+    assert analysis.pending_brief({**BK_DEMO, "triggers": []}).endswith("- none")
     monkeypatch.setattr(pending, "load", lambda: {})   # 纸面模式
-    assert analysis.pending_brief({"positions": []}).endswith("- 无")
+    assert analysis.pending_brief({"positions": []}).endswith("- none")
 
 
 def test_read_failure(monkeypatch):
@@ -34,14 +34,14 @@ def test_read_failure(monkeypatch):
         raise RuntimeError("x")
     monkeypatch.setattr(pending, "load", boom)
     b = analysis.pending_brief({"positions": []})
-    assert "挂单信息不可用" in b and "## 当前挂着的条件单" in b
+    assert "pending order info unavailable" in b and "## Pending conditional orders" in b
 
 
 def test_paper_pending(monkeypatch):
     monkeypatch.setattr(pending, "load", lambda: {"BTC-USDT-SWAP": {"side": "long", "trigger_px": 70000, "stop_loss": 68000,
                                                                       "take_profit": None, "expires": "E", "status": "pending"}})
     b = analysis.pending_brief({"positions": []})
-    assert "BTC-USDT-SWAP：做多，触发价 70000" in b and "止损 68000" in b and "止盈 无" in b and "到期 E" in b
+    assert "BTC-USDT-SWAP: long, trigger 70000" in b and "stop 68000" in b and "take-profit none" in b and "expires E" in b
 
 
 class _Inner:
@@ -85,7 +85,7 @@ def test_every_role_every_flow(monkeypatch, reg, session, extra):
         extra = rediscuss.reason_brief("sl", "EVT")
     seen = _run_analyze(monkeypatch, session, extra)
     for r in VOTERS:
-        assert "## 当前挂着的条件单" in seen[r] and "触发价 2600" in seen[r], r
+        assert "## Pending conditional orders" in seen[r] and "trigger 2600" in seen[r], r
         assert "## 决策节奏（固定时间决策）" in seen[r], r   # 2026-11-05：全体角色共享固定时间决策说明
         if extra:
             assert "再讨论" in seen[r], r
@@ -98,4 +98,4 @@ def test_manager_prompt(reg):
     st = {r: {"direction": "hold"} for r in manager.ROLE_KEYS}
     texts = {"portfolio_manager": "", "trader": ""}
     p = manager._prompt(cfg, {"name": "ETH", "inst_id": "ETH-USDT-SWAP"}, mk, None, BK_DEMO, st, {}, 0.0, texts)
-    assert "## 当前挂着的条件单" in p and "触发价 2600" in p and "到期 2026-10-26" in p
+    assert "## Pending conditional orders" in p and "trigger 2600" in p and "expires 2026-10-26" in p

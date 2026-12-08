@@ -110,7 +110,7 @@ def test_position_brief_includes_upnl():
          "avg_px": 2500.0, "sl_px": 2600.0, "tp_px": 2300.0, "upnl": 12.5},
     ]}
     b = analysis.position_brief(bk, "ETH-USDT-SWAP")
-    assert "浮盈亏 +12.50 USDT" in b and "（本币）" in b
+    assert "uPnL +12.50 USDT" in b and "(this coin)" in b
 
 
 def test_config_safety_registers_min_rr():

@@ -20,8 +20,8 @@ def test_signed_qty_and_ctx():
 
 def test_brief_every_role():
     b = analysis.position_brief(BK, "ETH-USDT-SWAP")
-    assert "空单" in b and "张数 -46.18" in b and "（本币）" in b and "多单" in b
-    assert "浮盈亏 +42.00 USDT" in b
+    assert "short" in b and "contracts -46.18" in b and "(this coin)" in b and "long" in b
+    assert "uPnL +42.00 USDT" in b
     roles.set_briefs({"*": b})
     try:
         class Inner:
@@ -29,6 +29,6 @@ def test_brief_every_role():
                 return msgs
         for r in ("bull", "bear", "neutral", "trader", "portfolio_manager", "market"):
             out = roles.PlaybookLLM(Inner(), r).invoke("hi")
-            assert any("张数 -46.18" in str(m.content) for m in out), r
+            assert any("contracts -46.18" in str(m.content) for m in out), r
     finally:
         roles.set_briefs({})

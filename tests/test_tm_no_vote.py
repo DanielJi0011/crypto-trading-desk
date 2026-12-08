@@ -148,8 +148,8 @@ def test_prompt_text(desk_env):
     p = manager._prompt(cfg, cfg["coins"][0], dict(MK), None,
                         {"equity": 1e5, "initial": 1e5, "cash": 1e5, "exposure": 0.0, "positions": [], "triggers": [], "pending_entries": []}, _st(), manager.weights(cfg), -0.5, {"portfolio_manager": "pm", "trader": "t"}, None)
     p = p if isinstance(p, str) else str(p)
-    assert "你不投票，权重不计" in p and "最终定点位" in p and "作为一票" not in p and "投票角色之一" not in p
-    mine = p.split("你的角色：")[1].split("\n")[0]
+    assert "you do not vote and carry no weight" in p and "finally sets levels and size" in p and "as a vote" not in p and "one of the voting roles" not in p
+    mine = p.split("Your role: ")[1].split("\n")[0]
     assert "—" not in mine and "--" not in mine
 
 

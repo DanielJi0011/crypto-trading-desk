@@ -251,7 +251,7 @@ def test_reduce_requires_fraction(env):
 def test_all_sources_use_tool(env, source):
     m, calls, box = env
     rec = _go(m, box, [OTC(**PEND)], source=source)
-    assert box["schema"] is T.OrderToolCall and "下单工具" in calls["prompts"][0]
+    assert box["schema"] is T.OrderToolCall and "Order tool" in calls["prompts"][0]
     assert rec["tm_order_tool"]["attempts"] == 1 and rec["source"] == source
 
 
@@ -273,10 +273,10 @@ def test_tool_mode_prompt_drops_old_fields(desk_env):
     p = _prompt(True, ex=True)
     for k in OLD_FIELDS:
         assert k not in p, k
-    assert "## 硬护栏" in p and "你不能翻转多空" in p and "## 当前挂着的条件单" in p
+    assert "## Hard guardrails" in p and "cannot flip" in p and "## Pending conditional orders" in p
     cfg = settings.load_config()
     cap = min(float(cfg["guardrails"]["max_stop_loss_pct"]), float(cfg["risk"]["stop_max_pct"]) * 100)
-    assert f"止损距入场≤{cap:g}%" in p and f"止损距离≤{cap:g}%" in p
+    assert f"stop distance from entry <= {cap:g}%" in p and f"stop distance <= {cap:g}%" in p
 
 
 def test_decide_passes_tool_mode(env):
@@ -284,12 +284,12 @@ def test_decide_passes_tool_mode(env):
     _go(m, box, [OTC(action="hold", **INV)])
     p = calls["prompts"][0]
     p = p if isinstance(p, str) else str(p)
-    assert "## 下单工具" in p and "entry_trigger_px" not in p and "existing_pending" not in p
+    assert "## Order tool" in p and "entry_trigger_px" not in p and "existing_pending" not in p
 
 
 def test_tool_mode_prompt_with_position(desk_env):
     cfg = settings.load_config()
     p = _prompt(True, ex=True, pos=dict(POS, inst_id=cfg["coins"][0]["inst_id"]))
-    assert "本币持仓" in p and "不加仓用 action=hold" in p and "risk_scale=0" not in p
+    assert "position in this coin" in p and "use action=hold to skip the add" in p and "risk_scale=0" not in p
     for k in OLD_FIELDS:
         assert k not in p, k

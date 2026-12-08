@@ -1,4 +1,5 @@
-"""保本锁（2026-11-20 用户批准）：固定止盈核心仓的浮盈达到 1R 后，盯盘脚本把止损移到入场价。
+"""保本锁（2026-11-20 用户批准）：固定止盈核心仓的浮盈达到 trigger_r（现行 1.5R，2026-12-08 用户批准
+由 1R 放宽）后，盯盘脚本把止损移到入场价。
 
 背景与对照证据：设计文档 goals/ta-desk-okx-simulated-trading-operation/hidden_files/
 breakeven-lock-design-2026-11-20.md。本台 18 笔历史回测里，1R / 止盈距离 0.5 / 0.7 三档一笔出场都没
@@ -12,7 +13,7 @@ demo_watch 每轮（5 分钟）对登记了 breakeven 元数据的持仓检查�
   新入场 open / 无持仓 pending 时判定）：固定止盈（非移动止损）核心仓、开仓时未处末段衰竭降级、
   非条件加仓腿；R = |计划入场价 − 原始止损| 在下单时冻结写入（entry_ref / orig_stop / r_dist），
   严禁日后用收紧过的现止损重算（设计文档 4.3 的 BTC 反例：按现止损算会在开仓当天误触发）；
-  触发：现价自实际成交均价（book avg_px）向有利方向走出 ≥ trigger_r（默认 1.0）× r_dist；
+  触发：现价自实际成交均价（book avg_px）向有利方向走出 ≥ trigger_r（默认 1.5，2026-12-08 用户批准由 1.0 放宽）× r_dist；
   动作：经 demo_exec.move_stop 把交易所那张既有止损单改到入场价正点位（avg_px）。只进不退——
   现止损已比入场价更紧（TM 已手动收过）则不动，只记 locked（satisfied）；move_stop 本身也只许收紧；
   改单失败记 breakeven_lock_failed 事件并在 watch 日志行告警，不标 locked、下轮重试，绝不静默。
@@ -53,7 +54,7 @@ def step(side: str, entry: float, r_dist: float, cur_stop: float, last: float, b
     """一轮保本锁判定（无副作用）。返回 {"triggered": bool, "trig_px": float, "lock_px": float,
     "need_move": bool}。lock_px = 入场价正点位；need_move = 锁定价比现止损更紧（现止损已更紧时
     triggered 仍成立但 need_move=False，调用方只记 locked、不改单）。绝不放松。"""
-    trig = trigger_px(side, entry, r_dist, float(bc.get("trigger_r", 1.0)))
+    trig = trigger_px(side, entry, r_dist, float(bc.get("trigger_r", 1.5)))
     if side == "long":
         return {"triggered": float(last) >= trig - 1e-9, "trig_px": trig,
                 "lock_px": float(entry), "need_move": float(entry) > float(cur_stop)}
@@ -99,7 +100,7 @@ def check(cfg, positions=None, halt: bool = False, move=None) -> list:
                         trigger_px=res["trig_px"], at_px=last, old_stop=float(cur), new_stop=float(cur),
                         lock_px=res["lock_px"], r_dist=r_dist, already_tighter=True,
                         time=settings.now_str())
-            lines.append(f"{inst} 保本锁触发（现价 {last:g} 越过 1R 线 {res['trig_px']:g}）："
+            lines.append(f"{inst} 保本锁触发（现价 {last:g} 越过 {float(bc.get('trigger_r', 1.5)):g}R 线 {res['trig_px']:g}）："
                          f"现止损 {float(cur):g} 已紧于入场价 {res['lock_px']:g}，不改单，标记已锁定")
             continue
         ok, msg = (move or DX.move_stop)(cfg, p, res["lock_px"])
@@ -111,7 +112,7 @@ def check(cfg, positions=None, halt: bool = False, move=None) -> list:
                         new_stop=res["lock_px"], lock_px=res["lock_px"], r_dist=r_dist,
                         time=settings.now_str())
             lines.append(f"{inst} 保本锁上锁：止损 {float(cur):g} → {res['lock_px']:g}（入场价；"
-                         f"现价 {last:g} 已越过 1R 触发线 {res['trig_px']:g}，R={r_dist:g}）")
+                         f"现价 {last:g} 已越过 {float(bc.get('trigger_r', 1.5)):g}R 触发线 {res['trig_px']:g}，R={r_dist:g}）")
         else:
             X.log_event("breakeven_lock_failed", inst_id=inst, decision_id=m.get("decision_id"),
                         lock_px=res["lock_px"], old_stop=float(cur), msg=str(msg)[:200])

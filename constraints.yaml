@@ -29,7 +29,7 @@ constraints:
     tier: hard
     class: guardrail
     added: "2026-10-22"
-    basis: "开仓/调点后盈亏比 RR 不得低于 1.5（用户硬标准，代码校验 §4 + check_open）。"
+    basis: "开仓/调点后盈亏比 RR 不得低于 1.5（用户硬标准，代码校验 §4 + check_open）。例外（2026-12-08 用户批准，交易大师改进第 2 条）：移动止损退出单的开仓 RR 与开仓后复核仅记录不拦截——计划止盈不挂单、只作激活线基准；固定止盈单、加仓腿与调点照常硬拦。"
     config_ref: "risk.min_rr_after_adjust=1.5"
     retirement: "不设退役条件（数值变更须用户批准）"
     owner: user

@@ -93,17 +93,17 @@ def test_trailing_min_improvement_filter(cfg, monkeypatch):
     assert rig.moves == []
 
 
-# ---------------- 保本锁：1R 边界触发、只锁一次、互斥与资格 ----------------
+# ---------------- 保本锁：1.5R 边界触发、只锁一次、互斥与资格 ----------------
 
-def test_breakeven_locks_at_1r_boundary(cfg, monkeypatch):
-    # 空单入场 100、原始止损 107.5 → R=7.5（冻结值），触发线 = 100 − 7.5 = 92.5
+def test_breakeven_locks_at_1p5r_boundary(cfg, monkeypatch):
+    # 空单入场 100、原始止损 107.5 → R=7.5（冻结值），触发线 = 100 − 1.5×7.5 = 88.75（2026-12-08 起 1.5R）
     meta = {"exit_mode": "fixed", "decision_id": "D-Y",
             "breakeven": {"eligible": True, "locked": False, "r_dist": 7.5}}
     rig = Rig(monkeypatch, meta, _pos(100.0, 107.5))
     rig.tick(95.0)
     BL.check(cfg, positions=[rig.pos], move=rig.move)
-    assert rig.moves == []                                   # 未到 1R
-    rig.tick(92.5)                                           # 恰在触发线（边界含等号）
+    assert rig.moves == []                                   # 未到 1.5R
+    rig.tick(88.75)                                          # 恰在触发线（边界含等号）
     BL.check(cfg, positions=[rig.pos], move=rig.move)
     assert rig.moves == [(INST, 100.0)]                      # 止损改到入场价正点位
     assert meta["breakeven"]["locked"] is True and meta["breakeven"]["lock_px"] == 100.0
@@ -132,7 +132,7 @@ def test_breakeven_exclusions(cfg, monkeypatch):
 def test_breakeven_already_tighter_marks_only(cfg, monkeypatch):
     # 现止损已被 TM 收紧到入场价之内（空单止损 99 < 入场 100）→ 只标记锁定、不改单
     meta = {"exit_mode": "fixed", "breakeven": {"eligible": True, "locked": False, "r_dist": 7.5}}
-    rig = Rig(monkeypatch, meta, _pos(92.0, 99.0))
+    rig = Rig(monkeypatch, meta, _pos(88.0, 99.0))
     BL.check(cfg, positions=[rig.pos], move=rig.move)
     assert rig.moves == [] and meta["breakeven"]["locked"] is True
     assert meta["breakeven"].get("already_tighter") is True
