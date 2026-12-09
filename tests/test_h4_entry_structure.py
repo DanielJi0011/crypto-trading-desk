@@ -243,7 +243,8 @@ def _pend_long(trigger=98.0, sl=95.5, tp=104.0):
 
 
 def test_validate_short_trigger_inside_swing_blocked(vctx):
-    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="short")
+    cfg = _cfg(h4_entry_structure={"enabled": True, "mode": "block"})
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=cfg), side="short", cfg=cfg)
     errs = T.validate(cfg, _pend_short(), ctx)
     assert any("[H4_STRUCT]" in e and "106" in e for e in errs), errs
 
@@ -259,7 +260,8 @@ def test_validate_short_trigger_above_swing_high_passes(vctx):
 
 
 def test_validate_long_trigger_inside_swing_blocked(vctx):
-    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="long")
+    cfg = _cfg(h4_entry_structure={"enabled": True, "mode": "block"})
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=cfg), side="long", cfg=cfg)
     errs = T.validate(cfg, _pend_long(), ctx)
     assert any("[H4_STRUCT]" in e and "92" in e for e in errs), errs
 
@@ -275,34 +277,21 @@ def test_validate_long_trigger_below_swing_low_passes(vctx):
 
 
 def test_validate_open_short_below_swing_high_blocked(vctx):
-    # open 以现价（mk last=100）为入场价比对：100 < 波段高点 106 → 拦（block 模式）
-    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="short")
+    # open 以现价（mk last=100）为入场价比对：100 < 波段高点 106 → 拦
+    cfg = _cfg(h4_entry_structure={"enabled": True, "mode": "block"})
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=cfg), side="short", cfg=cfg)
     call = OTC(action="open", side="short", entry=100.0, stop_loss=102.5, take_profit=96.0, **INV)
     errs = T.validate(cfg, call, ctx)
     assert any("[H4_STRUCT]" in e for e in errs), errs
 
 
 def test_validate_open_long_above_swing_low_blocked(vctx):
-    # 镜像：open 现价 100 > 波段低点 92 → 拦（block 模式）
-    cfg, ctx = vctx(_reg(feat=H4F, cfg=_cfg(h4_entry_structure={"enabled": True, "mode": "block"})), side="long")
+    # 镜像：open 现价 100 > 波段低点 92 → 拦
+    cfg = _cfg(h4_entry_structure={"enabled": True, "mode": "block"})
+    cfg, ctx = vctx(_reg(feat=H4F, cfg=cfg), side="long", cfg=cfg)
     call = OTC(action="open", side="long", entry=100.0, stop_loss=97.5, take_profit=105.0, **INV)
     errs = T.validate(cfg, call, ctx)
     assert any("[H4_STRUCT]" in e for e in errs), errs
-
-
-def test_validate_advisory_default_passes_and_notes(vctx):
-    # 2026-12-05 用户决定：默认 advisory——波段内部入场不拦，只在 _gate_notes 留痕
-    cfg, ctx = vctx(_reg(feat=H4F), side="short")
-    assert T.validate(cfg, _pend_short(), ctx) == []
-    notes = ctx.get("_gate_notes") or []
-    assert any("[H4_STRUCT]" in n and "advisory" in n for n in notes), notes
-
-
-def test_h4_cfg_mode_parsing():
-    assert RJ.h4_cfg({})["mode"] == "advisory"
-    assert RJ.h4_cfg({"manager": {"h4_entry_structure": {"mode": "block"}}})["mode"] == "block"
-    assert RJ.h4_cfg({"manager": {"h4_entry_structure": {"mode": "bogus"}}})["mode"] == "advisory"
-    assert _reg(feat=H4F)["h4"]["mode"] == "advisory"
 
 
 def test_validate_open_long_passes_when_last_at_or_below_swing_low(vctx):

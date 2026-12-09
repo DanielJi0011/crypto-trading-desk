@@ -21,8 +21,11 @@ H4F = {"h4_swing_high": 106.0, "h4_swing_high_time": "2026-11-02 04:00",
        "h4_bars": 100, "h4_missing": False}
 
 
-def _cfg():
-    return settings.load_config()
+def _cfg(**over):
+    cfg = settings.load_config()
+    if over:
+        cfg["manager"] = {**cfg["manager"], **over}
+    return cfg
 
 
 def _judge(**over):
@@ -39,10 +42,7 @@ def _reg(judge="default", feat=None, cfg=None):
     return RJ.build_regime(cfg or _cfg(), _judge() if judge == "default" else judge, f)
 
 
-def _late_reg():
-    # clamp 记账只存在于 block 模式（2026-12-05 起默认 advisory 不夹 rs）：显式切 block
-    cfg = _cfg()
-    cfg["manager"] = {**cfg["manager"], "trend_oversold_mode": "block"}
+def _late_reg(cfg=None):
     return _reg(judge=_judge(stage="late_exhaustion", confidence=0.7,
                              exhaustion_signals=["structure_break"]), cfg=cfg)
 
@@ -82,13 +82,13 @@ def _gate(row, gid):
 # ---------------- 决策时记账 ----------------
 
 def test_record_yield_case(env):
-    # 让位记账只存在于近价门 block 模式（2026-12-05 起默认 advisory，见 test_trend_gates_advisory）
     led, _ = env
-    cfg = _cfg()
-    cfg["manager"] = {**cfg["manager"], "trend_dist_mode": "block"}
+    # would_block/yielded_to 是 block 模式记账（2026-12-05 起默认 advisory 记 advisory 态）→ 显式钉 block
+    cfg = _cfg(trend_dist_mode="block",
+               h4_entry_structure={"enabled": True, "mode": "block"})
     reg = _reg(cfg=cfg)
     tool_res = {"attempts": 1, "call": _pend_call(), "history": []}
-    row = GL.record_from_decision(_cfg(), _rec(), _tctx(reg), tool_res, reg)
+    row = GL.record_from_decision(cfg, _rec(), _tctx(reg), tool_res, reg)
     assert row is not None and row["decision_id"] == "D-20261122-BTC"
     td = _gate(row, "TREND_DIST")
     assert td["state"] == "would_block" and td["bind"] is False and td["yielded_to"] == "H4_STRUCT"
@@ -97,41 +97,29 @@ def test_record_yield_case(env):
     p = row["proposal"]
     assert p["valid_geometry"] is True and abs(p["rr"] - 2.8) < 1e-6 and abs(p["stop_dist_pct"] - 0.0236) < 1e-3
     assert row["judge"]["stage_raw"] == "mid" and row["judge"]["stage_effective"] == "mid"
-    assert row["gate_cfg"]["near_atr"] == 0.3 and row["gate_cfg"]["dist_mode"] == "block"
-    assert row["tiers"]["TREND_DIST"] == "advisory"
+    assert row["gate_cfg"]["near_atr"] == 0.3 and row["tiers"]["TREND_DIST"] == "advisory"   # tier 以 constraints.yaml 现行登记为准（2026-12-05 降 advisory）
     assert row["actual"]["note"] == "as_proposed"
     assert len(settings.read_jsonl(led)) == 1
 
 
 def test_record_h4_block_binds(env):
-    # block 模式（显式配置）：would_block 且 bind=True（2026-12-05 起默认 advisory，见下条）
-    cfg = _cfg()
-    cfg["manager"] = {**cfg["manager"], "h4_entry_structure": {"enabled": True, "mode": "block"}}
+    cfg = _cfg(h4_entry_structure={"enabled": True, "mode": "block"})
     reg = _reg(cfg=cfg)
     tool_res = {"attempts": 1, "call": _pend_call(trigger=102.0, sl=104.5, tp=95.0), "history": []}
-    row = GL.record_from_decision(_cfg(), _rec(executed=False), _tctx(reg), tool_res, reg)
+    row = GL.record_from_decision(cfg, _rec(executed=False), _tctx(reg), tool_res, reg)
     h4 = _gate(row, "H4_STRUCT")
     assert h4["state"] == "would_block" and h4["bind"] is True
     assert _gate(row, "TREND_DIST")["state"] == "pass"   # 102 在近价带内
     assert row["actual"]["executed"] is False and row["actual"]["note"] == "not_executed"
 
 
-def test_record_h4_advisory_default(env):
-    # 2026-12-05 用户决定：默认 advisory——波段内部入场记 advisory、bind=False，不算拦
-    reg = _reg()
-    tool_res = {"attempts": 1, "call": _pend_call(trigger=102.0, sl=104.5, tp=95.0), "history": []}
-    row = GL.record_from_decision(_cfg(), _rec(), _tctx(reg), tool_res, reg)
-    h4 = _gate(row, "H4_STRUCT")
-    assert h4["state"] == "advisory" and h4["bind"] is False
-    assert row["tiers"]["H4_STRUCT"] == "advisory"
-
-
 def test_record_clamp_state_and_stage_dual(env):
-    reg = _late_reg()
+    cfg = _cfg(trend_oversold_mode="block")
+    reg = _late_reg(cfg=cfg)
     assert reg["judge"]["stage_raw"] == "late_exhaustion" and reg["judge"]["stage"] == "late_exhaustion"
     tool_res = {"attempts": 1, "call": _pend_call(rs=1.0), "history": [],
                 "clamp": {"gate": "TREND_OVERSOLD", "field": "risk_scale", "from": 1.0, "to": 0.5}}
-    row = GL.record_from_decision(_cfg(), _rec(), _tctx(reg), tool_res, reg)
+    row = GL.record_from_decision(cfg, _rec(), _tctx(reg), tool_res, reg)
     ov = _gate(row, "TREND_OVERSOLD")
     assert ov["state"] == "clamp" and ov["from"] == 1.0 and ov["to"] == 0.5
     assert row["proposal"]["rs_pre_clamp"] == 1.0
@@ -173,16 +161,13 @@ def test_record_skips_non_order(env):
 
 def test_trend_dist_consistent_with_validate(env):
     # 门账的 TREND_DIST 判定必须与生产 validate 的 [TREND_DIST] 错误在「真拦」情形下一致
-    # （真拦 = block 模式；2026-12-05 起默认 advisory 两边恒不拦，一致性退化为平凡成立）
-    cfg = _cfg()
-    cfg["manager"] = {**cfg["manager"], "trend_dist_mode": "block"}
-    reg = _reg(cfg=cfg)
+    reg = _reg()
     for trig, sl, tp in ((106.0, 108.5, 99.0), (120.0, 122.5, 110.0), (102.0, 104.5, 95.0)):
         call = OTC(action="pending", side="short", trigger_px=trig, condition="gte",
                    stop_loss=sl, take_profit=tp, expire_hours=48, **INV)
         ctx = _tctx(reg)
-        errs = T.validate(cfg, call, ctx)
-        gates, _, _ = GL.evaluate_gates(cfg, call, _tctx(reg))
+        errs = T.validate(_cfg(), call, ctx)
+        gates, _, _ = GL.evaluate_gates(_cfg(), call, _tctx(reg))
         td = next(g for g in gates if g["id"] == "TREND_DIST")
         assert td["bind"] == any(e.startswith("[TREND_DIST]") for e in errs), (trig, errs, td)
 

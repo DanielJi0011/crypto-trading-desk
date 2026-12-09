@@ -185,6 +185,7 @@ def test_build_regime_judge_failed():
 
 def test_trend_cfg_keys():
     tc = RJ.trend_cfg(_cfg())
+    # 2026-12-05 起 trend_cfg 增 dist_mode/oversold_mode 两键（默认 advisory，用户决定）
     assert tc == {"enabled": True, "near_atr": 0.3, "oversold_risk_scale": 0.5,
                   "dist_mode": "advisory", "oversold_mode": "advisory"}
     assert not RJ.trend_cfg(_cfg(trend_rule_enabled=False))["enabled"]
@@ -230,21 +231,19 @@ def _prompt(regime, cfg=None):
 
 
 def test_prompt_injects_llm_regime_and_features():
-    cfg = _cfg()
+    cfg = _cfg(trend_dist_mode="block")   # 「Trend execution rules」是 block 模式措辞，显式钉 block
     p = _prompt(_reg(cfg=cfg), cfg)
     assert "## Regime judgment (LLM" in p and "空头趋势进行中" in p and "MA50 斜率 -1.20%" in p
     assert "## Trend features (code-computed, data only)" in p and "MA200 130" in p
-    assert "Trend execution reference (active per this judgment" in p   # 2026-12-05 起默认 advisory 措辞
+    assert "Trend execution rules (active per this judgment" in p
     assert "趋势市判定（代码计算" not in p and "不得自行推翻" not in p
     assert "If not confident enough, hold (in a trend session, follow the execution rules in the regime section above)" in p
 
 
 def test_prompt_downgrade_line():
-    # 2026-12-05 起默认 advisory：降级只作参考、明说不硬拦（block 措辞见 test_trend_gates_advisory）
-    cfg = _cfg()
+    cfg = _cfg(trend_oversold_mode="block")   # 「downgrade active」硬降级措辞只在 block 模式出现
     p = _prompt(_reg(judge=_judge(stage="late_exhaustion"), cfg=cfg), cfg)
-    assert "Stage is late_exhaustion this session; the downgrade references are ADVISORY only ([TREND_OVERSOLD])" in p and "risk_scale<=0.5" in p
-    assert "market open DISABLED" not in p
+    assert "Stage is late_exhaustion this session; downgrade active" in p and "risk_scale<=0.5" in p
 
 
 def test_prompt_inactive_regime():
@@ -278,13 +277,11 @@ def _ictx(regime):
 
 
 def test_instructions_active():
-    # 2026-12-05 起默认 advisory：近价带只作参考、明说不拒绝（block 措辞见 test_trend_gates_advisory）
-    cfg = _cfg()
+    cfg = _cfg(trend_dist_mode="block")   # 拒绝口径的工具说明只在 block 模式生成
     s = T.instructions(_ictx(_reg(cfg=cfg)), cfg)
     assert "near-price means trigger within <=0.3xATR14 of spot" in s
-    assert "ADVISORY reference only ([TREND_DIST])" in s and "will NOT be rejected" in s
-    assert "will be rejected with the allowed range" not in s
-    assert "Regime judgment for this coin (LLM): short trend active" in s and "reference near-price band (advisory) 97~103" in s and "late-exhaustion downgrade=no" in s
+    assert "will be rejected with the allowed range" in s and "do not switch to hold to bypass" in s
+    assert "Regime judgment for this coin (LLM): short trend active" in s and "allowed near-price trigger range 97~103" in s and "late-exhaustion downgrade=no" in s
 
 
 def test_instructions_judge_failed():
@@ -305,11 +302,10 @@ def test_instructions_disabled():
 def vctx(monkeypatch):
     monkeypatch.setattr(T, "guard_errors", lambda cfg, call, ctx: [])
     monkeypatch.setattr(T, "keep_errors", lambda cfg, call, ctx: [])
-    cfg = _cfg()
 
-    def make(regime, existing=None):
-        return cfg, {"inst": "BTC-USDT-SWAP", "mk": dict(MK), "bk": dict(BK), "pos": None,
-                     "existing": existing, "S": -0.5, "consensus_side": "short", "trend": regime}
+    def make(regime, existing=None, cfg=None):
+        return cfg or _cfg(), {"inst": "BTC-USDT-SWAP", "mk": dict(MK), "bk": dict(BK), "pos": None,
+                               "existing": existing, "S": -0.5, "consensus_side": "short", "trend": regime}
     return make
 
 
@@ -319,14 +315,15 @@ def _pend(trig, cond, sl, tp, **kw):
 
 
 def test_validate_far_trigger_rejected_when_active(vctx):
-    # 硬拦口径 = block 模式（2026-12-05 起默认 advisory 只留痕，见 test_trend_gates_advisory）
-    cfg, ctx = vctx(_reg(cfg=_cfg(trend_dist_mode="block")))
+    cfg = _cfg(trend_dist_mode="block")   # 硬拦只在 block 模式（2026-12-05 起默认 advisory）
+    cfg, ctx = vctx(_reg(cfg=cfg), cfg=cfg)
     errs = T.validate(cfg, _pend(110.0, "gte", 113.0, 103.5), ctx)
     assert any("[TREND_DIST]" in e and "97" in e and "103" in e for e in errs), errs
 
 
 def test_validate_far_trigger_rejected_when_moderate(vctx):
-    cfg, ctx = vctx(_reg(judge=_judge(strength="moderate"), cfg=_cfg(trend_dist_mode="block")))
+    cfg = _cfg(trend_dist_mode="block")
+    cfg, ctx = vctx(_reg(judge=_judge(strength="moderate"), cfg=cfg), cfg=cfg)
     errs = T.validate(cfg, _pend(110.0, "gte", 113.0, 103.5), ctx)
     assert any("[TREND_DIST]" in e for e in errs), errs
 
@@ -362,7 +359,8 @@ def test_validate_near_gte_and_lte_pass(vctx):
 def test_validate_replace_pending_also_gated(vctx):
     ex = {"algoId": "OLD", "side": "short", "trigger_px": 105.0, "condition": "gte",
           "stop_loss": 108.0, "take_profit": 96.0, "sz": "7", "expires": "2026-12-03 20:00:00+0800"}
-    cfg, ctx = vctx(_reg(cfg=_cfg(trend_dist_mode="block")), existing=ex)
+    cfg = _cfg(trend_dist_mode="block")
+    cfg, ctx = vctx(_reg(cfg=cfg), existing=ex, cfg=cfg)
     call = OTC(action="replace_pending", side="short", trigger_px=110.0, condition="gte",
                stop_loss=113.0, take_profit=103.5, expire_hours=48, **INV)
     errs = T.validate(cfg, call, ctx)
@@ -380,15 +378,16 @@ def test_validate_keep_pending_not_gated(vctx):
 
 
 def test_validate_late_exhaustion_open_rejected(vctx):
-    # 硬拦口径 = block 模式（2026-12-05 起默认 advisory 只留痕，见 test_trend_gates_advisory）
-    cfg, ctx = vctx(_reg(judge=_judge(stage="late_exhaustion"), cfg=_cfg(trend_oversold_mode="block")))
+    cfg = _cfg(trend_oversold_mode="block")   # open 禁令只在 block 模式
+    cfg, ctx = vctx(_reg(judge=_judge(stage="late_exhaustion"), cfg=cfg), cfg=cfg)
     call = OTC(action="open", side="short", entry=100.0, stop_loss=102.5, take_profit=95.5, **INV)
     errs = T.validate(cfg, call, ctx)
     assert any("[TREND_OVERSOLD]" in e and "late_exhaustion" in e for e in errs), errs
 
 
 def test_validate_late_exhaustion_risk_scale_cap(vctx):
-    cfg, ctx = vctx(_reg(judge=_judge(stage="late_exhaustion"), cfg=_cfg(trend_oversold_mode="block")))
+    cfg = _cfg(trend_oversold_mode="block")   # rs 硬上限只在 block 模式（advisory 下走 clamp 也不拦，见 oversold_clamp 文件）
+    cfg, ctx = vctx(_reg(judge=_judge(stage="late_exhaustion"), cfg=cfg), cfg=cfg)
     errs = T.validate(cfg, _pend(102.0, "gte", 104.5, 98.0, risk_scale=0.8), ctx)
     assert any("[TREND_OVERSOLD]" in e and "risk_scale" in e for e in errs), errs
     # 降到上限内 + 近价 → 通过
@@ -483,7 +482,7 @@ def test_judge_prompt_v2_wording():
 def test_prompt_override_note_and_no_downgrade(vctx):
     cfg = _cfg()
     p = _prompt(_reg(judge=_judge(stage="late_exhaustion", exhaustion_signals=[]), cfg=cfg), cfg)
-    assert "raw stage was late_exhaustion" in p and "forced the effective stage to mid" in p and "downgrade active" not in p and "ADVISORY only ([TREND_OVERSOLD])" not in p
+    assert "raw stage was late_exhaustion" in p and "forced the effective stage to mid" in p and "downgrade active" not in p
     # 被覆盖后 validate 也不再按衰竭降级：现价 open 不被 [TREND_OVERSOLD] 拦
     _, ctx = vctx(_reg(judge=_judge(stage="late_exhaustion", exhaustion_signals=[]), cfg=cfg))
     call = OTC(action="open", side="short", entry=100.0, stop_loss=102.5, take_profit=95.5, **INV)
@@ -491,10 +490,10 @@ def test_prompt_override_note_and_no_downgrade(vctx):
 
 
 def test_prompt_late_with_signals_lists_them():
-    cfg = _cfg()
+    cfg = _cfg(trend_oversold_mode="block")   # 「downgrade active」措辞需 block 模式
     p = _prompt(_reg(judge=_judge(stage="late_exhaustion",
                                   exhaustion_signals=["momentum_divergence"]), cfg=cfg), cfg)
-    assert "Exhaustion evidence (affirmative signals)" in p and "动量背离 (momentum_divergence)" in p and "the downgrade references are ADVISORY only ([TREND_OVERSOLD])" in p   # 降级行在场（2026-12-05 起 advisory 措辞）
+    assert "Exhaustion evidence (affirmative signals)" in p and "动量背离 (momentum_divergence)" in p and "downgrade active" in p
 
 
 def test_log_call_v2_fields():
@@ -673,11 +672,11 @@ def test_gate_forced_flow_kept_without_feat_info():
 
 
 def test_prompt_dropped_note():
-    cfg = _cfg()
+    cfg = _cfg(trend_oversold_mode="block")   # 「downgrade active」措辞需 block 模式
     p = _prompt(_reg(judge=_judge(stage="late_exhaustion",
                                   exhaustion_signals=["forced_flow_exhaustion", "structure_break"]),
                      cfg=cfg, feat=dict(FLOW_MISSING)), cfg)
-    assert "that evidence was dropped by code validation" in p and "the downgrade references are ADVISORY only ([TREND_OVERSOLD])" in p              # 剔除有注记，late 靠其余信号仍生效
+    assert "that evidence was dropped by code validation" in p and "downgrade active" in p              # 剔除有注记，late 靠其余信号仍生效
 
 
 def test_judge_prompt_v3_wording():

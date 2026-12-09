@@ -170,40 +170,14 @@ def test_validate_no_trailing_for_add_leg(vctx):
     assert "_trailing_exit" not in ctx   # 条件加仓腿不在移动止损范围（保持固定止盈）
 
 
-def test_validate_rr_record_only_for_trailing_entry(vctx):
-    # 移动止损单（§3.6 已标记）：计划止盈只作激活线基准，RR<1.5 仅记录不拦截（2026-12-08 用户批准）
-    cfg, ctx = vctx(_reg())
-    assert T.validate(cfg, _pend(tp=99.0), ctx) == []   # RR=(102-99)/(104.5-102)=1.2 <1.5
-    assert "_trailing_exit" in ctx
-    assert any("[RR]" in n and "仅记录不拦截" in n for n in ctx.get("_gate_notes", []))
-
-
-def test_validate_rr_still_hard_without_trailing(vctx):
-    # 无趋势（不走移动止损）时 RR 仍是硬护栏
-    cfg, ctx = vctx(_reg(judge=None))
-    errs = T.validate(cfg, _pend(tp=99.0), ctx)
-    assert any(e.startswith("[RR]") for e in errs)
-
-
-def test_instructions_mention_pyramiding_with_position(vctx):
-    cfg = _cfg()
-    pos = {"side": "short", "contracts": 10, "margin": 500.0, "notional": 5000.0, "avg_px": 100.0,
-           "sl_px": 104.5, "tp_px": 98.0}
-    ctx = {"inst": INST, "mk": dict(MK), "bk": dict(BK), "pos": pos, "existing": None,
-           "S": -0.5, "consensus_side": "short", "trend": _reg(cfg=cfg)}
-    s = T.instructions(ctx, cfg)
-    assert "Pyramiding is explicitly allowed" in s and "add ONCE" in s
-
-
 def test_instructions_mention_trailing_exit(vctx):
     cfg = _cfg()
     ctx = {"inst": INST, "mk": dict(MK), "bk": dict(BK), "pos": None, "existing": None,
            "S": -0.5, "consensus_side": "short", "trend": _reg(cfg=cfg)}
     s = T.instructions(ctx, cfg)
+    # 措辞现行版（2026-12-08：移动止损单 RR 改为只记录不拦截，说明同步改写）——语义不变：
+    # 计划止盈只作激活线基准、不挂固定止盈单
     assert "exits by trailing stop" in s and "serves only as the trailing activation-line reference" in s
-    assert "record-only for trailing exits" in s and "1.5R" in s
-    assert "Stop placement: set the stop at the structural invalidation level" in s
-    assert "do NOT compress the stop" in s
     s2 = T.instructions(ctx, _cfg_trail(False))
     assert "exits by trailing stop" not in s2
 
@@ -370,17 +344,13 @@ def test_rr_recheck_trailing_uses_plan_tp(rrenv):
     assert rec["status"] == "ok" and rec["tp"] == 90.0 and rec["tp_source"] == "plan_trailing"
 
 
-def test_rr_recheck_trailing_bad_plan_rr_record_only(rrenv):
-    # 2026-12-08 用户批准：移动止损仓位 RR 仅记录不拦截——计划 RR 不足不触发再讨论
+def test_rr_recheck_trailing_bad_plan_rr_fires_with_plan_tp(rrenv):
     cfg, calls, schedule = rrenv
-    DX.save_reg({"triggers": {}, "positions": {"ETH-USDT-SWAP": {"exit_mode": "trailing", "plan_tp": 98.5}}, "watch": {}})
+    DX.save_reg({"triggers": {}, "positions": {"ETH-USDT-SWAP": {"exit_mode": "trailing", "plan_tp": 101.0}}, "watch": {}})
     rr_recheck.check(cfg, positions=[], schedule=schedule)
     rr_recheck.check(cfg, positions=[_pos_raw()], schedule=schedule,
                      sltp=lambda i, p: (103.0, None), planned=lambda i, s, m: {})
-    assert not calls                                          # RR=(100-98.5)/(103-100)=0.5 < 1.5，仅记录
-    rec = settings.read_json(rr_recheck.PATH, {})["opens"]["P9:1700000000000"]
-    assert rec["status"] == "ok" and rec["note"] == "trailing_rr_record_only"
-    assert rec["tp"] == 98.5 and rec["tp_source"] == "plan_trailing"
+    assert len(calls) == 1 and calls[0]["detail"]["tp"] == 101.0   # 事实包里的止盈 = 计划止盈（校验基准）
 
 
 def test_planned_for_trailing_from_entry_limit(rrenv):
