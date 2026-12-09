@@ -20,10 +20,13 @@ def test_tm_wrapped_in_playbook():
     assert 'roles.PlaybookLLM(dllm.make_llm(cfg, "deep", tracker, role="trade_manager")' in src
 
 
-def test_repo_playbook_v006():
+def test_repo_playbook_v007():
     import json, pathlib
-    m = json.loads((pathlib.Path(__file__).parents[1] / "playbooks/trade_manager/meta.json").read_text(encoding="utf-8"))
-    assert m["current"] == 6
+    root = pathlib.Path(__file__).parents[1]
+    m = json.loads((root / "playbooks/trade_manager/meta.json").read_text(encoding="utf-8"))
+    assert m["current"] == 7
+    v7 = (root / "playbooks/trade_manager/v007.md").read_text(encoding="utf-8")
+    assert "## 入场位置" in v7 and "降仓位不是理由" in v7
 
 
 def test_risk_scale_veto_and_default():

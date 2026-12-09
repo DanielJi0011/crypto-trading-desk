@@ -629,7 +629,13 @@ def instructions(ctx: dict, cfg=None) -> str:
              "Stop placement: set the stop at the structural invalidation level — beyond the swing/structure level whose break proves the idea wrong — "
              "not at a formula distance from entry. If that structural level lies farther than the 8% hard cap from entry, do NOT compress the stop "
              "into the noise band to fit the cap: veto the trade instead, or shrink the size so the structural stop fits the risk budget. "
-             "A stop compressed inside the noise band gets swept by ordinary fluctuation; that is a placement error, not prudence."]
+             "A stop compressed inside the noise band gets swept by ordinary fluctuation; that is a placement error, not prudence.",
+             "Entry placement: choose the entry level by structure the way you choose the stop. Where the entry sits inside the 4H swing range "
+             "(for a short: distance to the swing high; for a long: distance to the swing low) is a first-order decision, not a footnote. "
+             "The near-price band is reference data, not a default answer: if you enter inside the swing range, the rationale must state why "
+             "this location itself is worth taking (e.g., genuine momentum continuation, or the structural level coincides with spot) — "
+             "a smaller risk_scale does not repair a poor location and is not by itself a justification. If the location cannot be justified, "
+             "move the trigger to the structural level or do not trade; waiting and missing the move is an acceptable outcome."]
     lines += baseline_lines(cfg, ctx)
     if ex:
         lines.append(f"Existing conditional order for this coin: {ex.get('algoId')} {ex.get('side')} trigger {ex.get('trigger_px')} stop {ex.get('stop_loss')} "
