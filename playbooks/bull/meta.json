@@ -1,5 +1,5 @@
 {
-  "current": 3,
+  "current": 4,
   "history": [
     {
       "version": 1,
@@ -59,7 +59,7 @@
       "baseline_hit": 0.8,
       "baseline_n": 20,
       "scored_at_edit": 205,
-      "eval_status": "pending",
+      "eval_status": "rolled_back",
       "rollback_of": null,
       "env_scope": {
         "regime": "下跌",
@@ -67,7 +67,24 @@
         "basis_n": 22,
         "mixed": false
       },
-      "previous": 2
+      "previous": 2,
+      "rollback_triggered": true,
+      "rollback_triggered_time": "2026-12-09 08:41:14+0800",
+      "rollback_triggered_n": 20,
+      "post_hit": 0.5
+    },
+    {
+      "version": 4,
+      "time": "2026-12-09 09:34:41+0800",
+      "reason": "用户批准回滚：v003 后 20 条命中率 50% 低于修订前 80% 超过 5.0pp（规则内容回滚至 v001）",
+      "changes": [],
+      "baseline_hit": 0.5,
+      "baseline_n": 0,
+      "scored_at_edit": 300,
+      "eval_status": "rollback",
+      "rollback_of": 3,
+      "env_scope": null,
+      "previous": 3
     }
   ]
 }
