@@ -1,5 +1,5 @@
 {
-  "current": 3,
+  "current": 4,
   "history": [
     {
       "version": 1,
@@ -67,7 +67,24 @@
         "basis_n": 20,
         "mixed": false
       },
-      "previous": 2
+      "previous": 2,
+      "rollback_triggered": true,
+      "rollback_triggered_time": "2026-12-10 08:46:45+0800",
+      "rollback_triggered_n": 20,
+      "post_hit": 0.5
+    },
+    {
+      "version": 4,
+      "time": "2026-12-10 16:04:56+0800",
+      "reason": "用户批准回滚：v003 后 20 条命中率 50% 低于修订前 60% 超过 5.0pp（规则内容回滚至 v001）",
+      "changes": [],
+      "baseline_hit": 0.5,
+      "baseline_n": 0,
+      "scored_at_edit": 312,
+      "eval_status": "rollback",
+      "rollback_of": 3,
+      "env_scope": null,
+      "previous": 3
     }
   ]
 }
