@@ -560,7 +560,7 @@ def handle(ev: dict, st: State, cfg=None, rediscuss=None, notifier=notify) -> di
                 from desk import breakeven_lock as _bew   # 保本锁出场：登记 locked 且出场价≈入场价（锁定价）才区分
                 _be = _bew.position_is_locked(ev.get("inst_id")) and \
                     _bew.px_matches_lock(ev.get("px"), _bew.lock_px_of(ev.get("inst_id")))
-            if ev["kind"] == "stop_loss" and not _trailing and not _be:   # 止盈/移动止损/保本锁不记止损冷却（均非普通止损，记入会污染披露）
+            if ev["kind"] == "stop_loss" and not _be and (not _trailing or _tsw.position_unactivated(ev.get("inst_id"))):   # 止盈/已激活移动止损/保本锁不记止损冷却（均非普通止损，记入会污染披露）；未激活移动止损打的是原始止损 = 真止损，须记披露（2026-12-10 修复）
                 try:   # L6：记下被止损方向，冷却期内同向不再开仓
                     from desk import stop_cooldown
                     stop_cooldown.record(ev.get("inst_id"), ev.get("side"), ev.get("posSide"), ev.get("algoId"))

@@ -333,10 +333,13 @@ def run_once(cfg, source: str = "demo_watch 轮询") -> dict:
                 handled[a["algoId"]] = u
                 why = "止损" if a["actualSide"] == "sl" else "止盈"
                 reason = a["actualSide"]
+                _unact = False   # 移动止损仓位是否未激活（未激活打的是原始止损 = 真止损，须记披露；2026-12-10 修复）
                 if reason == "sl":
                     # 移动止损退出在交易所侧同样是 actualSide=sl：靠持仓登记（还在时）或清登记前的暂存标记区分，
-                    # 命中则 reason=trailing_stop 唤醒专门再讨论，且不记止损冷却（它通常是盈利退出，记入会污染披露）
+                    # 命中则 reason=trailing_stop 唤醒专门再讨论；已激活的移动止损退出不记止损冷却（它通常是盈利退出，记入会污染披露），
+                    # 但未激活仓位出场打的是原始止损，与普通止损无异，须记入披露（见下方记录门）
                     from desk import trailing_stop as _tsr
+                    _unact = _tsr.position_unactivated(a["instId"]) or _tsr.stash_unactivated(r, a["instId"], u)
                     if _tsr.position_is_trailing(a["instId"]) or _tsr.consume_exit_reason(r, a["instId"], u):
                         reason, why = "trailing_stop", "移动止损"
                         trailing_hits.append(a["instId"])
@@ -349,7 +352,7 @@ def run_once(cfg, source: str = "demo_watch 轮询") -> dict:
                             reason, why = "breakeven_lock", "保本锁"
                             breakeven_hits.append(a["instId"])
                 X.log_event("stop_detected" if a["actualSide"] == "sl" else "tp_detected", inst_id=a["instId"], algoId=a["algoId"], px=a.get("actualPx"))
-                if reason == "sl":   # 止盈/移动止损不记止损冷却（不禁止同向）
+                if reason == "sl" or (reason == "trailing_stop" and _unact):   # 止盈/已激活移动止损不记止损冷却（不禁止同向）；未激活移动止损 = 真止损，记入披露
                     try:   # L6：记下被止损方向
                         from desk import stop_cooldown
                         stop_cooldown.record(a["instId"], a.get("side"), a.get("posSide"), a.get("algoId"),

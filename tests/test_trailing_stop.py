@@ -441,3 +441,84 @@ def test_exit_reason_labels_trailing_only_when_activated():
     assert DT._exit_reason(row, 103.0, None, ws, None) == "止损"
     ws_tp = [{"inst_id": INST, "kind": "take_profit", "time": DT._ts(1700000000000)}]
     assert DT._exit_reason(row, 103.0, 90.0, ws_tp, "trailing") == "止盈"
+
+
+# ---------------- 未激活移动止损 = 真止损，须记止损披露（2026-12-10 修复） ----------------
+# 背景：止损披露（stop_cooldown）此前按 exit_mode 一刀切跳过全部移动止损仓位；未激活仓位
+# 出场打的是原始止损、与普通止损无异，被吞导致披露停更（2026-11-23 后 7 笔亏损止损未入记录，
+# 交易经理 2026-12-10 早场误以为 ETH 上次止损在 25 天前）。判据 = trail.activated：
+# 历史 12 笔移动止损类出场中，亏损止损全部未激活、盈利退出全部已激活，判据全对。
+
+def test_position_unactivated_true_when_trailing_never_activated():
+    _seed_reg()   # 生产形状登记：trail.activated=False
+    assert TS.position_is_trailing(INST) is True
+    assert TS.position_unactivated(INST) is True
+
+
+def test_position_unactivated_false_after_activation():
+    _seed_reg({"trail": {"activated": True, "best_px": 94.0, "stop_px": 98.0}})
+    assert TS.position_unactivated(INST) is False
+
+
+def test_position_unactivated_false_for_fixed_and_missing():
+    _seed_reg({"exit_mode": "fixed"})
+    assert TS.position_unactivated(INST) is False
+    DX.save_reg({"triggers": {}, "positions": {}, "watch": {}})
+    assert TS.position_unactivated(INST) is False
+
+
+def test_note_exit_stash_carries_activated_and_stash_unactivated():
+    meta = _seed_reg()   # activated=False
+    reg_d = {"watch": {}}
+    assert TS.note_exit(reg_d, INST, meta, at_ms=1_000_000) is True
+    assert reg_d["watch"]["trailing_exits"][INST]["activated"] is False
+    assert TS.stash_unactivated(reg_d, INST, 1_000_000) is True
+    # 只窥视不消费：consume_exit_reason 仍能取到
+    assert TS.consume_exit_reason(reg_d, INST, 1_000_000) == "trailing_stop"
+    assert TS.stash_unactivated(reg_d, INST, 1_000_000) is False   # 暂存已被消费
+
+
+def test_stash_unactivated_false_when_activated_or_stale_or_legacy():
+    meta = _seed_reg({"trail": {"activated": True, "best_px": 94.0, "stop_px": 98.0}})
+    reg_d = {"watch": {}}
+    assert TS.note_exit(reg_d, INST, meta, at_ms=1_000_000) is True
+    assert TS.stash_unactivated(reg_d, INST, 1_000_000) is False          # 已激活
+    reg2 = {"watch": {}}
+    TS.note_exit(reg2, INST, _seed_reg(), at_ms=1_000_000)
+    assert TS.stash_unactivated(reg2, INST, 1_000_000 + TS.STASH_WINDOW_MS + 1) is False   # 超窗
+    legacy = {"watch": {"trailing_exits": {INST: {"decision_id": "D-T", "at_ms": 1_000_000}}}}
+    assert TS.stash_unactivated(legacy, INST, 1_000_000) is False          # 旧暂存无 activated 字段
+
+
+def _ws_sl_event(algo_id):
+    from desk import demo_ws as W
+    algo = {"arg": {"channel": "orders-algo", "instType": "SWAP"}, "data": [{
+        "instType": "SWAP", "instId": INST, "algoId": algo_id, "ordId": "o" + algo_id, "ordType": "conditional",
+        "state": "effective", "side": "buy", "posSide": "net", "sz": "1", "actualSz": "1",
+        "actualPx": "103", "actualSide": "sl", "triggerPx": "103"}]}
+    return W, W.parse(algo)[0]
+
+
+def test_demo_ws_handle_records_unactivated_trailing_stop(tmp_path, monkeypatch):
+    from desk import stop_cooldown as SC
+    monkeypatch.setattr(SC, "PATH", tmp_path / "stop_cooldown.json")
+    _seed_reg()   # trailing 且未激活
+    W, ev = _ws_sl_event("779")
+    trades = []
+    W.handle(ev, W.State(tmp_path / "seen.json"), cfg={},
+             rediscuss=lambda c, t: trades.append(t) or "已启动", notifier=lambda e: None)
+    assert trades and trades[0]["reason"] == "trailing_stop"        # 再讨论分类不变
+    r = SC.last_record(INST)                                        # 但止损披露必须记下这笔真止损
+    assert r is not None and r["side"] == "short" and r["algoId"] == "779"
+
+
+def test_demo_ws_handle_skips_activated_trailing_stop(tmp_path, monkeypatch):
+    from desk import stop_cooldown as SC
+    monkeypatch.setattr(SC, "PATH", tmp_path / "stop_cooldown.json")
+    _seed_reg({"trail": {"activated": True, "best_px": 94.0, "stop_px": 98.0}})   # 已激活 = 真移动止损退出
+    W, ev = _ws_sl_event("780")
+    trades = []
+    W.handle(ev, W.State(tmp_path / "seen.json"), cfg={},
+             rediscuss=lambda c, t: trades.append(t) or "已启动", notifier=lambda e: None)
+    assert trades and trades[0]["reason"] == "trailing_stop"
+    assert SC.last_record(INST) is None                             # 不记入披露（不污染）

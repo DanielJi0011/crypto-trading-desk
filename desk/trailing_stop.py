@@ -138,13 +138,30 @@ def position_is_trailing(inst) -> bool:
         return False
 
 
+def position_unactivated(inst) -> bool:
+    """该币当前登记的移动止损仓位是否从未激活（激活线一次都没越过）。
+    未激活时止损从未被棘轮移动，出场打的就是原始止损——经济上是普通止损，不是移动止损退出。
+    2026-12-10 修复：止损披露（stop_cooldown）此前按 exit_mode 一刀切跳过全部移动止损仓位，
+    未激活仓位的真止损被吞（2026-11-23 后连续 7 笔亏损止损未入记录），故以本函数区分。
+    非移动止损仓位/无登记/读取失败 → False。"""
+    from desk import demo_exec as DX
+    try:
+        m = (DX.reg().get("positions") or {}).get(inst) or {}
+        if m.get("exit_mode") != EXIT_MODE:
+            return False
+        return not bool((m.get("trail") or {}).get("activated"))
+    except Exception:
+        return False
+
+
 def note_exit(reg_d: dict, inst, meta, at_ms: int) -> bool:
     """持仓登记被清理前调用：移动止损仓位的退出标记暂存进 reg['watch']['trailing_exits']，
     供随后（同轮或 WS 之外）的止损事件检测把 reason 区分成 trailing_stop。返回是否暂存。"""
     if (meta or {}).get("exit_mode") != EXIT_MODE:
         return False
     reg_d.setdefault("watch", {}).setdefault("trailing_exits", {})[inst] = {
-        "decision_id": meta.get("decision_id"), "at_ms": int(at_ms)}
+        "decision_id": meta.get("decision_id"), "at_ms": int(at_ms),
+        "activated": bool(((meta or {}).get("trail") or {}).get("activated"))}
     return True
 
 
@@ -159,6 +176,19 @@ def consume_exit_reason(reg_d: dict, inst, event_ms) -> str | None:
         return None
     w["trailing_exits"].pop(inst, None)
     return "trailing_stop"
+
+
+def stash_unactivated(reg_d: dict, inst, event_ms) -> bool:
+    """暂存标记命中的移动止损仓位是否从未激活（只窥视、不消费；消费在 consume_exit_reason）。
+    未激活 = 出场打的是原始止损，按普通止损记入止损披露（2026-12-10 修复）。
+    暂存缺失/超时间窗/旧暂存无 activated 字段 → False（证明不了未激活就不按真止损记）。"""
+    w = reg_d.get("watch") or {}
+    stash = (w.get("trailing_exits") or {}).get(inst)
+    if not stash or "activated" not in stash:
+        return False
+    if event_ms and int(event_ms) > int(stash.get("at_ms") or 0) + STASH_WINDOW_MS:
+        return False
+    return not bool(stash.get("activated"))
 
 
 def prune_stash(reg_d: dict, floor_ms: int):
