@@ -635,7 +635,20 @@ def instructions(ctx: dict, cfg=None) -> str:
              "The near-price band is reference data, not a default answer: if you enter inside the swing range, the rationale must state why "
              "this location itself is worth taking (e.g., genuine momentum continuation, or the structural level coincides with spot) — "
              "a smaller risk_scale does not repair a poor location and is not by itself a justification. If the location cannot be justified, "
-             "move the trigger to the structural level or do not trade; waiting and missing the move is an acceptable outcome."]
+             "move the trigger to the structural level or do not trade; waiting and missing the move is an acceptable outcome.",
+             "Pre-trade checklist (write all four into the rationale of any open/add/pending/replace_pending; "
+             "2026-12-11): (1) the invalidation level — the structure whose break proves the idea wrong, with its price; "
+             "(2) the stop buffer beyond that level, stated in ATR14 multiples; (3) why that buffer survives ordinary "
+             "fluctuation until the next session — this desk decides twice a day and nobody manages the position in "
+             "between, so the stop must withstand hours of unattended noise over a multi-day horizon, not minutes; "
+             "check the prior swing level and the last-3d extremes in the feature block: a stop sitting inside a "
+             "recently visited zone (e.g. below a prior swing high for a short) will be swept by a routine retest even "
+             "when the idea is right; (4) why this size — risk-based sizing makes size grow as the stop tightens, but "
+             "that arithmetic assumes being stopped means being wrong; a stop inside the noise band is hit far more "
+             "often, so tight-stop size must be discounted for sweep probability, not taken at face value. "
+             "Principles: stop distance is set by volatility and structure, never by the size you want; if the "
+             "invalidation level is too far for the risk budget, shrink or skip — never pull the stop inside the noise "
+             "to make the size work; sizing amplifies whatever system it is attached to, including its mistakes."]
     lines += baseline_lines(cfg, ctx)
     if ex:
         lines.append(f"Existing conditional order for this coin: {ex.get('algoId')} {ex.get('side')} trigger {ex.get('trigger_px')} stop {ex.get('stop_loss')} "

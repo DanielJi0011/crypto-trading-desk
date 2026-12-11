@@ -280,7 +280,9 @@ def swing_points(d) -> dict:
     无枢轴 → 对应值为 None。d 须按时间升序（okx_data.candles 的返回即升序，且只含已收盘 K 线）。
     本函数绝不抛异常。"""
     out = {"h4_swing_high": None, "h4_swing_high_time": None,
-           "h4_swing_low": None, "h4_swing_low_time": None, "h4_bars": 0}
+           "h4_swing_low": None, "h4_swing_low_time": None, "h4_bars": 0,
+           "h4_swing_high_prev": None, "h4_swing_high_prev_time": None,
+           "h4_swing_low_prev": None, "h4_swing_low_prev_time": None}
     try:
         if d is None or len(d) == 0:
             return out
@@ -289,22 +291,36 @@ def swing_points(d) -> dict:
         L = [float(x) for x in d.Low]
         times = d["Date"].tolist() if "Date" in d else [None] * len(d)
         s = H4_PIVOT_SIDE
-        hi_i = lo_i = None
+        hi_list, lo_list = [], []
         for i in range(s, len(H) - s):
             if all(H[i] > H[j] for j in range(i - s, i + s + 1) if j != i):
-                hi_i = i
+                hi_list.append(i)
             if all(L[i] < L[j] for j in range(i - s, i + s + 1) if j != i):
-                lo_i = i
-        if hi_i is not None:
-            out["h4_swing_high"] = round(H[hi_i], 4)
-            out["h4_swing_high_time"] = _h4_time(times[hi_i])
-        if lo_i is not None:
-            out["h4_swing_low"] = round(L[lo_i], 4)
-            out["h4_swing_low_time"] = _h4_time(times[lo_i])
+                lo_list.append(i)
+        # 最近一个 + 上一个已确认枢轴（2026-12-11 用户批准：交易经理选止损时须看得见
+        # 前高/前低——只给最新波段值时，止损可能落在刚被价格摸过的高点下方而不自知）
+        if hi_list:
+            i = hi_list[-1]
+            out["h4_swing_high"] = round(H[i], 4)
+            out["h4_swing_high_time"] = _h4_time(times[i])
+            if len(hi_list) > 1:
+                j = hi_list[-2]
+                out["h4_swing_high_prev"] = round(H[j], 4)
+                out["h4_swing_high_prev_time"] = _h4_time(times[j])
+        if lo_list:
+            i = lo_list[-1]
+            out["h4_swing_low"] = round(L[i], 4)
+            out["h4_swing_low_time"] = _h4_time(times[i])
+            if len(lo_list) > 1:
+                j = lo_list[-2]
+                out["h4_swing_low_prev"] = round(L[j], 4)
+                out["h4_swing_low_prev_time"] = _h4_time(times[j])
         return out
     except Exception:
         return {"h4_swing_high": None, "h4_swing_high_time": None,
-                "h4_swing_low": None, "h4_swing_low_time": None, "h4_bars": 0}
+                "h4_swing_low": None, "h4_swing_low_time": None, "h4_bars": 0,
+                "h4_swing_high_prev": None, "h4_swing_high_prev_time": None,
+                "h4_swing_low_prev": None, "h4_swing_low_prev_time": None}
 
 
 def h4_swing_features(inst: str) -> dict:
@@ -312,7 +328,9 @@ def h4_swing_features(inst: str) -> dict:
     （confirm=1 过滤在数据层已做），与分析师 4H 参考文本同一 (inst, '4H') 缓存键、同 100 根窗口，
     同场内基本零新增请求。抓取/计算失败 → 波段值全 None、h4_missing=True（结构门本场不生效）。"""
     out = {"h4_swing_high": None, "h4_swing_high_time": None, "h4_swing_low": None,
-           "h4_swing_low_time": None, "h4_bars": 0, "h4_missing": True}
+           "h4_swing_low_time": None, "h4_bars": 0, "h4_missing": True,
+           "h4_swing_high_prev": None, "h4_swing_high_prev_time": None,
+           "h4_swing_low_prev": None, "h4_swing_low_prev_time": None}
     try:
         out.update(swing_points(okx_data.candles(inst, "4H", H4_BARS)))
     except Exception as e:
@@ -441,6 +459,11 @@ def features(inst: str) -> dict:
     out["pos_in_range"] = round((last - lo20) / (hi20 - lo20), 4) if hi20 > lo20 else None
     out["vol_z_last"], out["vol_z_max5"] = _vol_z(d.Volume)
     out["last_chg_atr"] = _last_chg_atr(d)
+    # 近端结构（2026-12-11 用户批准）：近 3 日高低 + 最近 7 根日线收盘序列，
+    # 让判定/交易经理看得见价格最近摸过哪里，而不只是汇总指标
+    out["hi_3d"] = round(float(h.tail(3).max()), 4)
+    out["lo_3d"] = round(float(l.tail(3).min()), 4)
+    out["recent_closes"] = [round(float(x), 4) for x in c.tail(7)]
     try:
         out.update(weekly_features(d))
     except Exception:   # weekly_features 本应绝不抛异常，此处再兜一层：周线绝不拖垮特征表
@@ -451,7 +474,9 @@ def features(inst: str) -> dict:
         out.update(h4_swing_features(inst))
     except Exception:   # h4_swing_features 本应绝不抛异常，此处再兜一层：4H 绝不拖垮特征表
         out.update({"h4_swing_high": None, "h4_swing_high_time": None, "h4_swing_low": None,
-                    "h4_swing_low_time": None, "h4_bars": 0, "h4_missing": True})
+                    "h4_swing_low_time": None, "h4_bars": 0, "h4_missing": True,
+                    "h4_swing_high_prev": None, "h4_swing_high_prev_time": None,
+                    "h4_swing_low_prev": None, "h4_swing_low_prev_time": None})
     try:
         out.update(flow_features(inst))
     except Exception:   # flow_features 本应绝不抛异常，此处再兜一层：资金面绝不拖垮特征表
@@ -509,7 +534,14 @@ def _h4_seg(f) -> str:
         return "4H swing structure (code, closed 4H bars): n/a (4H entry-structure gate inactive this run)"
     hi_s = "n/a" if hi is None else f"{_num(hi)} ({f.get('h4_swing_high_time') or 'time n/a'} UTC)"
     lo_s = "n/a" if lo is None else f"{_num(lo)} ({f.get('h4_swing_low_time') or 'time n/a'} UTC)"
-    return f"4H swing structure (code, closed 4H bars): latest confirmed swing high {hi_s}; swing low {lo_s}"
+    seg = f"4H swing structure (code, closed 4H bars): latest confirmed swing high {hi_s}; swing low {lo_s}"
+    phi, plo = f.get("h4_swing_high_prev"), f.get("h4_swing_low_prev")
+    if phi is not None or plo is not None:
+        seg += (f"; prior swing high {'n/a' if phi is None else _num(phi)}"
+                f" ({f.get('h4_swing_high_prev_time') or 'time n/a'} UTC)"
+                f", prior swing low {'n/a' if plo is None else _num(plo)}"
+                f" ({f.get('h4_swing_low_prev_time') or 'time n/a'} UTC)")
+    return seg
 
 
 def feature_block(feat, mk) -> str:
@@ -536,7 +568,20 @@ def feature_block(feat, mk) -> str:
             f"ATR14 {mkn('atr14')} ({f.get('bars', '?')} closed daily bars); "
             f"volume: latest-day z {_num(f.get('vol_z_last'))}, 5d max z {_num(f.get('vol_z_max5'))} "
             f"(vs prior-20d mean/std), last close move {_num(f.get('last_chg_atr'))}xATR14; "
-            + _weekly_seg(f) + "; " + _h4_seg(f) + "; " + _flow_seg(f))
+            + _weekly_seg(f) + "; " + _h4_seg(f) + "; " + _flow_seg(f) + _recent_seg(f))
+
+
+def _recent_seg(f) -> str:
+    """近端结构段：近 3 日高低 + 最近 7 根日线收盘（旧记录无此字段时整段省略）。"""
+    hi3, lo3, rc = f.get("hi_3d"), f.get("lo_3d"), f.get("recent_closes")
+    if hi3 is None and lo3 is None and not rc:
+        return ""
+    parts = []
+    if hi3 is not None or lo3 is not None:
+        parts.append(f"last-3d high {_num(hi3)} / low {_num(lo3)}")
+    if rc:
+        parts.append("last 7 daily closes " + " -> ".join(_num(x) for x in rc))
+    return "; " + "; ".join(parts)
 
 
 # ------------------------------------------------------------------ LLM 行情判定

@@ -258,6 +258,14 @@ def _prompt(cfg, coin, mk, pos, bk, st, w, S, texts, preview=None, regime=None):
             lines += ["", "## Recent stop-out disclosure", _desc]
     except Exception:
         pass
+    try:   # 自己的账（2026-12-11 用户批准）：累计战绩 + 最近 10 笔平仓 + 同币同向相似案例；
+        # 只读账本、确定性拼装，失败静默跳过，绝不阻断决策
+        from desk import tm_memory as _tm_mem
+        _mem = _tm_mem.record_block(coin["inst_id"], "long" if S > 0 else ("short" if S < 0 else None))
+        if _mem:
+            lines += ["", _mem]
+    except Exception:
+        pass
     lines += ["", f"## Role views (weights from track record; weighted consensus S={S:+.3f}, range -1..+1)",
                   f"Your role: you do not vote and carry no weight. S={S:+.3f} is the weighted consensus of all voting roles (weight x confidence); it sets the direction and you cannot flip long/short. "
                   "You are the one who finally sets levels and size: weigh every role view below plus the market and account data, then place this trade (or veto with hold/cancel_pending) via the order tool at the end. "
