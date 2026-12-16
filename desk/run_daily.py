@@ -80,6 +80,12 @@ def main(argv=None):
         macro_data = macro.safe_get(cfg, date)
     except Exception as e:
         errors.append(f"宏观数据失败：{type(e).__name__}")
+    polymarket_data = None
+    try:
+        from desk import polymarket as _pm
+        polymarket_data = _pm.safe_get(cfg)
+    except Exception as e:
+        errors.append(f"Polymarket 数据失败：{type(e).__name__}")
     # 3) 分析 + 决策
     run_coins = [] if stop else coins
     if parallel_enabled(cfg) and len(run_coins) > 1 and not a.resume:
@@ -213,7 +219,7 @@ def main(argv=None):
     from desk import llm_retry
     errors += llm_retry.report_lines()   # 重试用尽仍失败的 LLM 调用：日报明确列为需报告用户
     path = report.write(cfg, date, decisions, closed, reviews, weight_changes, pb_events, usage, prices, errors, mock=mock,
-                        research=research_rep, name=a.report_name or (None if a.session == "morning" else f"{date}-evening"), macro=macro_data, banner=banner)
+                        research=research_rep, name=a.report_name or (None if a.session == "morning" else f"{date}-evening"), macro=macro_data, polymarket=polymarket_data, banner=banner)
     print(f"[ta-desk] 日报：{path}", flush=True)
     print(f"[ta-desk] LLM 用量：{usage['calls']} 次调用，输入 {usage['input']:,}（缓存 {usage['cached']:,}），输出 {usage['output']:,}，估算 ${usage['cost_usd']:.4f}", flush=True)
     return 1 if errors and not decisions and not stop else 0

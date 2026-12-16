@@ -295,6 +295,15 @@ def analyze(cfg, coin: dict, trade_date: str, book: dict, tracker, extra_brief: 
             briefs["news"] = macro.brief(macro.safe_get(cfg, trade_date))
     except Exception as e:
         log.warning("宏观摘要失败：%s", e)
+    try:   # Polymarket 概率注入情绪+新闻分析师（2026-12-17 用户要求；只给数据不给方向解读；失败降级标注缺口）
+        from desk import polymarket as _pm
+        if _pm.enabled(cfg):
+            _pmb = _pm.brief(_pm.safe_get(cfg))
+            if _pmb:
+                briefs["sentiment"] = (briefs.get("sentiment") or "") + "\n\n" + untrusted.wrap("Polymarket 概率", _pmb)
+                briefs["news"] = ((briefs.get("news") or "") + "\n\n" + _pmb).strip()
+    except Exception as e:
+        log.warning("Polymarket 摘要失败：%s", e)
     briefs["*"] = shared   # B3 持仓 + 当前挂着的条件单 + 再讨论触发原因（止损/止盈），全体角色共享
     roles.set_briefs(briefs)
     pf = portfolio_ctx(book)

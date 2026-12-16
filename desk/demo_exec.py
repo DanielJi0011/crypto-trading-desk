@@ -227,8 +227,13 @@ def risk_pct(cfg) -> float:
     return float((cfg.get("risk") or {}).get("risk_per_trade_pct", 0.0075))
 
 
-def risk_cap_usd(cfg, equity: float) -> float:
-    return float(equity) * risk_pct(cfg)
+def risk_cap_usd(cfg, equity: float, stop_dist: float | None = None) -> float:
+    """单笔止损亏损上限。给 stop_dist（原始距离比例）时宽止损档自动降档（2026-12-17）。"""
+    cap = float(equity) * risk_pct(cfg)
+    if stop_dist is not None:
+        from desk import sizing
+        cap *= sizing.wide_stop_mult(sizing.rcfg(cfg), float(stop_dist))
+    return cap
 
 
 def clip_to_risk(cfg, bk, inst, sz, px, sl, decision_id=None):
@@ -237,7 +242,7 @@ def clip_to_risk(cfg, bk, inst, sz, px, sl, decision_id=None):
         return sz
     ct = float(X.instrument(inst)["ctVal"])
     qty = float(sz) * ct
-    cap = risk_cap_usd(cfg, bk["equity"])
+    cap = risk_cap_usd(cfg, bk["equity"], abs(float(px) - float(sl)) / float(px))
     loss = qty * abs(float(px) - float(sl))
     if loss <= cap + 1e-9:
         return sz
@@ -339,7 +344,7 @@ def check_open(cfg, bk, inst, qty, px, sl, side, lev, add: dict | None = None):
             fail(f"[STOP_LOSS] 止损距离 {dist:.2f}% 超过上限 {g.get('max_stop_loss_pct')}%")
         if (side == "long" and sl <= liq) or (side == "short" and sl >= liq):
             fail(f"[LIQUIDATION] 止损 {sl:.6g} 不会先于强平价 {liq:.6g} 触发")
-        cap = risk_cap_usd(cfg, eq)   # 单笔止损亏损上限（risk.risk_per_trade_pct，R1 的上限部分）
+        cap = risk_cap_usd(cfg, eq, dist / 100)   # 单笔止损亏损上限（risk.risk_per_trade_pct，宽止损档降档，R1 的上限部分）
         loss = qty * abs(px - sl)
         if add is not None:   # 现有风险 + 加仓风险 ≤ 单笔上限
             from desk import add_position as AP, sizing as _sz

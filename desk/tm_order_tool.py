@@ -29,7 +29,7 @@ class OrderToolCall(BaseModel):
     entry: float | None = Field(default=None, description="open/add 必填：现价入场价（写当前价）")
     trigger_px: float | None = Field(default=None, description="pending/replace_pending/keep_pending 必填：触发价（keep_pending 填现有挂单触发价）")
     condition: Literal["gte", "lte"] | None = Field(default=None, description="pending/replace_pending 必填：gte=涨到≥触发价开仓，lte=跌到≤触发价开仓")
-    stop_loss: float | None = Field(default=None, description="开仓/加仓/挂单类必填：止损价（做多在下方、做空在上方，距入场≤8%）")
+    stop_loss: float | None = Field(default=None, description="开仓/加仓/挂单类必填：止损价（做多在下方、做空在上方，距入场≤12%，超过 8% 的宽止损单风险预算降档为 0.75 倍）")
     take_profit: float | None = Field(default=None, description="开仓/加仓/挂单类必填：止盈价，盈亏比≥1.5")
     margin_pct: float | None = Field(default=None, description="可选：本单保证金占权益%（定张数，以你为准，只受硬护栏封顶）；留空=按单笔风险定仓×risk_scale。"
                                       "keep_pending（保留挂单）不改张数，此字段不起作用，不要填")
@@ -329,6 +329,14 @@ def validate(cfg, call: OrderToolCall, ctx: dict) -> list[str]:
                         f"（2026-12-08 用户批准，RR_MIN 对移动止损入场单改记录制）")
                 else:
                     errs.append(f"[RR] 盈亏比 {('无效' if rr is None else f'{rr:.2f}')} < {min_rr:g}；按此止损，止盈至少 {need:.6g}（或收紧止损）")
+        try:   # 风控带影子账本（2026-12-17）：宽止损原始点位留痕，记账失败不影响校验
+            from desk import risk_band_shadow as _rbs
+            _rbs.log_attempt(inst=inst, act=a, side=call.side, entry=px, stop=sl, tp=tp,
+                             dist=abs(px - sl) / px, threshold=float(rc.get("wide_stop_threshold_pct", 0.08)),
+                             cap=smax, outcome=("rejected:" + ";".join(errs)) if errs else "passed_point_guard",
+                             decision_id=ctx.get("decision_id"))
+        except Exception:
+            pass
         if errs:
             return errs
     # 5) 冷却、价格漂移（现价单）
@@ -343,7 +351,7 @@ def validate(cfg, call: OrderToolCall, ctx: dict) -> list[str]:
             errs.append(e)
     if errs:
         return errs
-    # 6) 组合层硬护栏：check_open（保证金 33%、总名义 100%、同向净名义、单笔风险 1.5%、总在途风险 4%、日亏、KILL/HALT、最多 3 仓每币一仓）
+    # 6) 组合层硬护栏：check_open（保证金 33%、总名义 100%、同向净名义、单笔风险 1.0%（宽止损档 0.75%）、总热度 3%、日亏、KILL/HALT、最多 3 仓每币一仓）
     if a in OPEN_ACTS:
         errs += guard_errors(cfg, call, ctx)
     elif a == "keep_pending":
@@ -421,7 +429,7 @@ def allowed_range(cfg, ctx, px, sl) -> str:
     g = cfg["guardrails"]
     eq = float(ctx["bk"]["equity"])
     dist = abs(px - sl) / px
-    by_risk = DX.risk_cap_usd(cfg, eq) / dist / eq * 100 if dist > 0 else 0
+    by_risk = DX.risk_cap_usd(cfg, eq, dist) / dist / eq * 100 if dist > 0 else 0
     return f"允许 margin_pct ≤ {min(float(g['max_position_pct']), by_risk):.2f}%（单笔保证金上限 {g['max_position_pct']}%，按此止损单笔风险上限约 {by_risk:.2f}%）"
 
 
@@ -627,7 +635,7 @@ def instructions(ctx: dict, cfg=None) -> str:
              "No to-dos like 'partial take-profit (handle separately)' or 'adjust later' in the rationale: there is no follow-up execution mechanism.",
              "A passed pre-check executes immediately, no confirmation back to you; a rejection returns this call's contracts, notional, margin, stop-loss amount and % of equity with the reasons.",
              "Stop placement: set the stop at the structural invalidation level — beyond the swing/structure level whose break proves the idea wrong — "
-             "not at a formula distance from entry. If that structural level lies farther than the 8% hard cap from entry, do NOT compress the stop "
+             "not at a formula distance from entry. If that structural level lies farther than the 12% hard cap from entry, do NOT compress the stop "
              "into the noise band to fit the cap: veto the trade instead, or shrink the size so the structural stop fits the risk budget. "
              "A stop compressed inside the noise band gets swept by ordinary fluctuation; that is a placement error, not prudence.",
              "Entry placement: choose the entry level by structure the way you choose the stop. Where the entry sits inside the 4H swing range "
@@ -755,7 +763,7 @@ def instructions(ctx: dict, cfg=None) -> str:
 
 def baseline_lines(cfg, ctx) -> list[str]:
     """按风险定仓的心算口径 + 本币当前基准张数示例（risk_scale=1/0.5，止损距离 2%/4%，含硬上限削减）。取不到数据只给公式。"""
-    out = ["Sizing basis: contracts come from risk_scale x the 1.5% per-trade risk base — do the mental math on this. Base risk amount = equity x 1.5% x consensus-strength scaling x drawdown scaling; "
+    out = ["Sizing basis: contracts come from risk_scale x the 1.0% per-trade risk base (stops wider than 8% from entry: risk budget x0.75) — do the mental math on this. Base risk amount = equity x 1.0% x consensus-strength scaling x drawdown scaling; "
            "notional = risk amount x risk_scale / (stop distance % + 0.2% cost buffer); contracts = notional / entry price / contract face value; then clipped by hard caps (per-trade margin, in-flight risk, etc.)."]
     if not cfg:
         return out

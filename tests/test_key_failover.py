@@ -133,10 +133,11 @@ def test_providers_registers_backup_only_for_claude_with_backup_env(monkeypatch)
     providers._cache.clear()
     c2 = providers.build(cfg, "reviewer", None)
     assert R.backup_twin(c2) is not None                    # claude 渠道 + 备用 env 在 → 登记孪生
-    monkeypatch.setenv("XAI_API_KEY", "dummy-grok")
-    monkeypatch.setenv("XAI_API_KEY_BACKUP", "dummy-grok-backup")
+    # 2026-12-14 grok 席位改 claude-sonnet 后 sentiment 已是 claude 渠道，改用 gpt 渠道的 news 席位验证
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy-gpt")
+    monkeypatch.setenv("OPENAI_API_KEY_BACKUP", "dummy-gpt-backup")
     providers._cache.clear()
-    c3 = providers.build(cfg, "sentiment", None)
+    c3 = providers.build(cfg, "news", None)
     assert R.backup_twin(c3) is None                        # 非 claude 渠道即便有同名备用变量也不登记
     providers._cache.clear()
 

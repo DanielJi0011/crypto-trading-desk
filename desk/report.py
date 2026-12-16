@@ -241,7 +241,7 @@ def env_skill_lines() -> list[str]:
 
 
 def write(cfg, date, decisions, closed, reviews, weight_changes, pb_events, usage, prices, errors, mock=False,
-          research=None, name=None, coin_notes=None, prices_time=None, macro=None, banner=None) -> str:
+          research=None, name=None, coin_notes=None, prices_time=None, macro=None, banner=None, polymarket=None) -> str:
     """coin_notes：{inst_id: [补记行]}，写进该币决策段（无决策时单列一段）；交易经理否决导致的撤单会从 demo_events 自动补记。"""
     from desk import providers
     from desk import llm as dllm
@@ -287,6 +287,12 @@ def write(cfg, date, decisions, closed, reviews, weight_changes, pb_events, usag
             L += _macro.report_lines(macro)
         except Exception as e:
             L += ["## 宏观数据（FRED）", "", f"宏观小节生成失败：{type(e).__name__}", ""]
+    if polymarket:
+        try:
+            from desk import polymarket as _pm
+            L += _pm.report_lines(polymarket)
+        except Exception as e:
+            L += ["## Polymarket 预测市场概率", "", f"小节生成失败：{type(e).__name__}", ""]
     L += ["## 二、当前持仓", "", f"现价 = OKX 公共行情最新成交价（last），本报告统一使用 {prices_time} 的同一次快照；"
           "浮盈亏 =（现价 − 均价）× 数量 × 方向，按该快照重算（不含手续费）。第四节“决策时价格”是各币决策当时的价格。", ""]
     _trail_pos = {}

@@ -48,7 +48,7 @@ constraints:
     class: guardrail
     added: "2026-10-22"
     basis: "止损距离 = 1.5×ATR14 并夹在 1%–8% 之间；止损必须先于强平价触发（留强平缓冲）。"
-    config_ref: "risk.stop_atr_mult=1.5, risk.stop_min_pct=0.01, risk.stop_max_pct=0.08"
+    config_ref: "risk.stop_atr_mult=1.5, risk.stop_min_pct=0.01, risk.stop_max_pct=0.12, risk.wide_stop_threshold_pct=0.08, risk.wide_stop_risk_mult=0.75"
     retirement: "不设退役条件（数值变更须用户批准）"
     owner: user
     source: user
@@ -75,7 +75,7 @@ constraints:
     class: guardrail
     added: "2026-10-30"
     basis: "单笔风险 ≤ 权益 1.5%（用户 2026-10-30 由 0.75% 决定上调）；总在途风险 ≤ 4% 联动。"
-    config_ref: "risk.risk_per_trade_pct=0.015, risk.max_open_risk_pct=0.04"
+    config_ref: "risk.risk_per_trade_pct=0.01, risk.max_open_risk_pct=0.03"
     retirement: "不设退役条件（数值变更须用户批准）"
     owner: user
     source: user

@@ -119,6 +119,9 @@ analysts: [market, social, news]        # 加密货币不使用 fundamentals（Y
 
 # ---------------- FRED 宏观数据（desk/macro.py）：只注入新闻分析师（news）日常讨论输入 + 日报小节；
 # 不影响每周自研 research.role_features。密钥只从环境变量 FRED_API_KEY（state/secrets.env）读取。按日缓存 state/macro_cache.json。
+polymarket:                             # 2026-12-17 用户要求：预测市场概率喂情绪/新闻分析师（Gamma API 公开只读无 key，失败优雅降级）
+  enabled: true
+
 macro:
   enabled: true
   fred_series:
@@ -170,7 +173,7 @@ guardrails:
 
 # 风控（整改任务书 R5 第一批；单位为小数，0.025 即 2.5%）
 risk:
-  risk_per_trade_pct: 0.015             # 2026-10-30 用户决定：单笔风险 0.75%→1.5%，保持 1 倍杠杆。单笔止损亏损上限 = 1.5%×权益基准（10-22 为 0.0075）；加仓预算 add_position.budget 上限 = min(sizing.risk_usd, 权益×本项)，自动联动；超出时先削减张数（size_clipped），check_open 兜底拒绝。完整按风险定仓见 R1（第二批）
+  risk_per_trade_pct: 0.01              # 2026-12-17 用户授权优化（大师谱系海特/柯凡纳/琼斯均≤1% + 历史测算：实际中位只用 0.38%）：单笔风险 1.5%→1.0%，低风险复利。单笔止损亏损上限 = 1.0%×权益基准；超出时先削减张数（size_clipped），check_open 兜底拒绝
   max_daily_loss_pct: 0.025             # 实时总权益（含浮亏）较北京时间日初下跌 ≥2.5% → 当日停开新仓并撤入场类挂单（R10），webhook daily_loss_halt；次日自动解除
   max_drawdown_pct: 0.10                # 实时总权益较历史峰值回撤 ≥10% → 自动写 KILL（state/KILL），webhook drawdown_kill；只能人工删除 KILL 解除
                                         # 日初与峰值记录在 state/equity_marks.json；权益或该文件读取失败 → 拒绝开仓（guard_data_unavailable）
@@ -179,10 +182,12 @@ risk:
   max_margin_pct: 0.33                  # 2026-10-30 用户决定：R1 单笔保证金上限 = 33%×权益（原 0.20），与 guardrails.max_position_pct 33 联动；1 倍杠杆下超出即削减名义
   stop_atr_mult: 1.5                    # R2 止损距离 = 1.5×ATR14（日线已收盘 K 线）/入场价
   stop_min_pct: 0.01                    # R2 止损距离下限 1%
-  stop_max_pct: 0.08                    # R2 止损距离上限 8%；也用于无止损挂单的风险估算
+  stop_max_pct: 0.12                    # 2026-12-17 用户授权优化（大师共识无百分比硬带、止损放结构位仓位自动缩小；测算：31% 决策被 8% 卡住、点位被迫拉远）：止损距离上限 8%→12%；也用于无止损挂单的风险估算
+  wide_stop_threshold_pct: 0.08         # 2026-12-17 新增：止损距离超过此值（旧上限）进入宽止损档
+  wide_stop_risk_mult: 0.75             # 2026-12-17 新增：宽止损档风险预算降档倍数（上限 1.0% 时宽止损单最多冒 0.75% 风险），用更小仓位换入场资格
   tp_r_multiple: 2.0                    # R2 止盈 = 入场 ± 2×止损距离
   liq_buffer_atr_mult: 1.0              # R3 强平价与止损之间至少 1×ATR14，不满足逐级降杠杆，1 倍仍不满足拒绝（liq_buffer_reject）
-  max_open_risk_pct: 0.04               # 2026-10-30 用户决定单笔 1.5% 的必然联动：按 1.5%/0.75% 同比例由 0.02 提到 0.04（约容纳 2.7 笔满风险单）。R4 所有持仓+挂单+在途子单的止损风险合计 ≤ 4%×权益；max_margin_pct/杠杆等不动
+  max_open_risk_pct: 0.03               # 2026-12-17 用户授权优化（总热度上限：三币相关约 0.87–0.91，同向三仓近似一笔大单，柯凡纳）：R4 所有持仓+挂单+在途子单的止损风险合计 ≤ 3%×权益（原 4%）；历史最大热度 2.01%，平时不约束，只防极端叠加；超限新单拒绝（OPEN_RISK），定仓时先按剩余额度缩仓
   max_net_directional_pct: 1.0          # 2026-10-30 用户决定：R4 同向净名义 ≤ 100%×权益（原 1.2）；总名义已限 100%，120% 与之冲突（永远不会先触发），按「总名义 100%、同向净名义不超过 100%」处理
   allow_add_position: true              # 同向加仓：共识同向过阈值时允许加仓；现有风险（现止损到均价，盈利区按 0）+ 加仓风险 ≤ 单笔风险上限，不足按剩余削减；false = 恢复每币一仓不加仓（2026-10-30 起预算是否硬拒由 add_position.tm_decides_add 决定）
   cost_buffer_pct: 0.002                # R1 止损距离额外加 0.2% 手续费与滑点缓冲

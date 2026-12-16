@@ -44,11 +44,11 @@ def test_config_safety_linkage(cfg):
 
 def test_size_margin33_clip_1x(cfg):
     rc = sizing.rcfg(cfg)
-    # 止损 3.8%+0.2% → 原始名义 37500；1 倍杠杆 → 削到 33000（33%）
-    r = sizing.size(rc, equity=E, S=1, entry=100, stop=96.2, side="long", full_size=1, half_below=0, lev_cap=1, mmr=0.005, atr=1)
+    # 止损 2.8%+0.2%=3% → 原始名义 33333（单笔风险 1.0%）；1 倍杠杆 → 削到 33000（33%）
+    r = sizing.size(rc, equity=E, S=1, entry=100, stop=97.2, side="long", full_size=1, half_below=0, lev_cap=1, mmr=0.005, atr=1)
     assert r["ok"] and r["leverage"] == 1 and r["notional"] == pytest.approx(33000)
     assert [c["limit"] for c in r["clipped"]] == ["max_margin_pct"]
-    assert r["stop_loss_usd"] == pytest.approx(33000 * 0.038)
+    assert r["stop_loss_usd"] == pytest.approx(33000 * 0.028)
     # 1 倍强平价远在止损外，不误拒（宽止损 8%）
     r = sizing.size(rc, equity=E, S=1, entry=100, stop=92, side="long", full_size=1, half_below=0, lev_cap=1, mmr=0.005, atr=5)
     assert r["ok"] and r["liq_px"] < 92 - 5

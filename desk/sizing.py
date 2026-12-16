@@ -12,7 +12,8 @@ from __future__ import annotations
 import math
 
 RISK_DEFAULTS = {"risk_per_trade_pct": 0.0075, "max_notional_per_trade_pct": 1.0, "max_margin_pct": 0.20, "stop_atr_mult": 1.5,
-                 "stop_min_pct": 0.01, "stop_max_pct": 0.08, "tp_r_multiple": 2.0, "liq_buffer_atr_mult": 1.0,
+                 "stop_min_pct": 0.01, "stop_max_pct": 0.08, "wide_stop_threshold_pct": 0.08, "wide_stop_risk_mult": 0.75,
+                 "tp_r_multiple": 2.0, "liq_buffer_atr_mult": 1.0,
                  "max_open_risk_pct": 0.02, "max_net_directional_pct": 1.2, "cost_buffer_pct": 0.002,
                  "max_price_drift_atr": 0.5, "max_daily_bar_age_days": 2, "min_rr_after_adjust": 1.5}
 
@@ -45,6 +46,13 @@ def scfg(cfg) -> dict:
 
 def rcfg(cfg) -> dict:
     return {**RISK_DEFAULTS, **(cfg.get("risk") or {})}
+
+
+def wide_stop_mult(rc: dict, stop_dist: float) -> float:
+    """宽止损降档（2026-12-17）：止损距离超过 wide_stop_threshold_pct（旧上限 8%）的单子，
+    风险预算乘 wide_stop_risk_mult（0.75）。上限放宽到 12% 换入场资格，仓位同步缩小，
+    单笔最大亏损不升反降。stop_dist 为原始距离比例（不含成本缓冲）。"""
+    return float(rc.get("wide_stop_risk_mult", 0.75)) if float(stop_dist) > float(rc.get("wide_stop_threshold_pct", 0.08)) + 1e-12 else 1.0
 
 
 # ------------------------------------------------------------------ R2
@@ -231,7 +239,8 @@ def size(rc: dict, *, equity: float, S: float, entry: float, stop: float, side: 
     scale = min(1.0, abs(S) / full_size) * (0.5 if abs(S) < half_below else 1.0)
     dd_scale = min(max(1 - drawdown / max_drawdown, 0.25), 1.0) if max_drawdown > 0 else 1.0
     tm = min(max(float(tm_risk_scale), 0.0), 1.0)   # 只降不升
-    risk_usd = equity * float(rc["risk_per_trade_pct"]) * scale * dd_scale * tm
+    wmult = wide_stop_mult(rc, abs(entry - stop) / entry)
+    risk_usd = equity * float(rc["risk_per_trade_pct"]) * scale * dd_scale * tm * wmult
     stop_dist = abs(entry - stop) / entry + float(rc["cost_buffer_pct"])
     clipped = []
     raw = risk_usd / stop_dist
@@ -267,7 +276,7 @@ def size(rc: dict, *, equity: float, S: float, entry: float, stop: float, side: 
         notional = mcap * lev
     out = {"ok": True, "reason": None, "risk_usd": risk_usd, "notional": notional, "leverage": lev, "margin": notional / lev,
            "stop_loss_usd": notional * abs(entry - stop) / entry, "stop_dist": stop_dist, "clipped": clipped,
-           "liq_px": liq_price(side, entry, lev, mmr), "scale": scale, "dd_scale": dd_scale}
+           "liq_px": liq_price(side, entry, lev, mmr), "scale": scale, "dd_scale": dd_scale, "wide_stop_mult": wmult}
     if notional < max(min_order_usd, 1e-9):
         out.update(ok=False, reason="size_too_small")
     return out

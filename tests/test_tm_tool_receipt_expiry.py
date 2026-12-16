@@ -43,7 +43,7 @@ def test_prompt_formula_baseline_and_expiry_docs(env):
     m, calls, box = env
     _go(m, box, [OTC(**PEND)])
     p = calls["prompts"][0]
-    assert "contracts come from risk_scale x the 1.5% per-trade risk base" in p
+    assert "contracts come from risk_scale x the 1.0% per-trade risk base" in p
     assert "Current baseline for this coin" in p and "stop distance 2%, risk_scale 1" in p and "stop distance 4%, risk_scale 0.5" in p
     assert "counts from placement" in p and "keep_expiry=true" in p
 

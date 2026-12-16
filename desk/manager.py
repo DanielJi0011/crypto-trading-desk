@@ -767,7 +767,7 @@ def pending_widen_guard(cfg, inst, ex, bk):
         if eq <= 0 or sz <= 0 or ct <= 0:
             return "缺权益/张数/面值，无法核验单笔风险"
         risk = sz * ct * abs(trig - float(sl))
-        cap = eq * float(rc["risk_per_trade_pct"])
+        cap = eq * float(rc["risk_per_trade_pct"]) * sizing.wide_stop_mult(rc, abs(trig - float(sl)) / trig)
         if risk > cap * (1 + 1e-9):
             return f"单笔风险 {risk:.2f} USDT 超过上限 {cap:.2f}（{float(rc['risk_per_trade_pct']):.2%}×权益）"
         lev = float(ex.get("leverage") or 1) or 1

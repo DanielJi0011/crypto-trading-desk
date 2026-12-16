@@ -39,6 +39,8 @@ ENFORCED = {
     "risk.stop_atr_mult": ["desk/sizing.py"],
     "risk.stop_min_pct": ["desk/sizing.py"],
     "risk.stop_max_pct": ["desk/sizing.py"],
+    "risk.wide_stop_threshold_pct": ["desk/sizing.py"],
+    "risk.wide_stop_risk_mult": ["desk/sizing.py"],
     "risk.tp_r_multiple": ["desk/sizing.py"],
     "risk.liq_buffer_atr_mult": ["desk/sizing.py"],
     "risk.max_open_risk_pct": ["desk/sizing.py"],
