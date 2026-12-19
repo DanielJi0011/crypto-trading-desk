@@ -443,6 +443,78 @@ def flow_features(inst: str) -> dict:
     return out
 
 
+
+# ------------------------------------------------------------------ 反弹/回落结构（2026-12-19 大师修订版，只给数据）
+_REBOUND_KEYS = ("range_lo20", "range_hi20", "rebound_from_lo20_pct", "drawdown_from_hi20_pct",
+                 "retrace_of_prior_decline_pct", "retrace_of_prior_advance_pct",
+                 "days_since_lo20", "attempt_low_held", "days_since_hi20", "attempt_high_held",
+                 "up_closes_streak", "down_closes_streak", "vol_ratio_1d",
+                 "h4_swing_high_vs_prev_pct", "h4_swing_low_vs_prev_pct")
+
+
+def rebound_structure(d) -> dict:
+    """反弹/回落结构数据（fail-soft，绝不抛异常；只算事实，不给方向标签/评分/门）。
+    口径（一次定死，2026-12-19 用户批准的大师修订版）：
+    - 窗口 = 最近 20 根已收盘日线；现价 = 最后一根已收盘日线收盘。
+    - rebound_from_lo20_pct = (现价/20日最低价-1)*100（>=0）；drawdown_from_hi20_pct =
+      (现价/20日最高价-1)*100（<=0，负号即距 20 日高点的距离）。
+    - retrace_of_prior_decline_pct：前一段下跌 = 20 日窗口内、最低价出现之前那段的最高价
+      到 20 日最低价；收复% = (现价-lo20)/(该高-lo20)*100。最低价在窗口首根（之前无高）
+      或该高<=lo20、或低点不在高点之后（前跌非最近一段）→ None。对称项 retrace_of_prior_advance_pct：最高价出现之前的最低价
+      到 20 日最高价为前一段上涨，回吐% = (hi20-现价)/(hi20-该低)*100；无有效前涨、或高点不在低点之后 → None。
+    - days_since_lo20 = 最后一根与 20 日最低价所在根的根数差（最低价多根并列取最近一根；
+      最低价就在最后一根 → 0）；attempt_low_held = 自该根以来后续日线低点是否均 >= lo20
+      （含并列再测；0 天时为 True）。对称 days_since_hi20 / attempt_high_held（高点均 <= hi20）。
+    - up/down_closes_streak：自最后一根往前数连续收盘严格抬高/走低的根数（平盘中断，两侧可同为 0）。
+    - vol_ratio_1d = 最后一根日线量 / 前一根日线量（不分涨跌；与 vol_z 的 20 日基准口径互补，
+      不再单设强涨日量比，避免同一量能证据重复堆叠）。前量<=0 或缺失 → None。
+    样本不足 20 根或计算异常 → 全 None（渲染 n/a），不拖垮特征表。"""
+    out = {k: None for k in _REBOUND_KEYS}
+    try:
+        if d is None or len(d) < 20:
+            return out
+        w = d.tail(20)
+        H = [float(x) for x in w.High]
+        L = [float(x) for x in w.Low]
+        C = [float(x) for x in d.Close]
+        V = [float(x) for x in d.Volume]
+        last = C[-1]
+        lo20, hi20 = min(L), max(H)
+        if lo20 <= 0 or hi20 <= 0 or last <= 0:
+            return out
+        i_lo = max(i for i, v in enumerate(L) if v == lo20)   # 并列取最近一根
+        i_hi = max(i for i, v in enumerate(H) if v == hi20)
+        out["range_lo20"], out["range_hi20"] = round(lo20, 4), round(hi20, 4)
+        out["rebound_from_lo20_pct"] = round((last / lo20 - 1) * 100, 2)
+        out["drawdown_from_hi20_pct"] = round((last / hi20 - 1) * 100, 2)
+        if i_lo > 0 and i_lo > i_hi:   # 只算最近一段：低在高之后，前跌才是当前反弹的参照段
+            hi_before = max(H[:i_lo])
+            if hi_before > lo20:
+                out["retrace_of_prior_decline_pct"] = round((last - lo20) / (hi_before - lo20) * 100, 1)
+        if i_hi > 0 and i_hi > i_lo:   # 对称：高在低之后，前涨才是当前回落的参照段
+            lo_before = min(L[:i_hi])
+            if hi20 > lo_before:
+                out["retrace_of_prior_advance_pct"] = round((hi20 - last) / (hi20 - lo_before) * 100, 1)
+        out["days_since_lo20"] = 19 - i_lo
+        out["attempt_low_held"] = all(v >= lo20 for v in L[i_lo:])
+        out["days_since_hi20"] = 19 - i_hi
+        out["attempt_high_held"] = all(v <= hi20 for v in H[i_hi:])
+        up = down = 0
+        for i in range(len(C) - 1, 0, -1):
+            if C[i] > C[i - 1] and down == 0:
+                up += 1
+            elif C[i] < C[i - 1] and up == 0:
+                down += 1
+            else:
+                break
+        out["up_closes_streak"], out["down_closes_streak"] = up, down
+        if len(V) >= 2 and V[-2] > 0 and V[-1] >= 0:
+            out["vol_ratio_1d"] = round(V[-1] / V[-2], 3)
+        return out
+    except Exception:
+        return {k: None for k in _REBOUND_KEYS}
+
+
 def features(inst: str) -> dict:
     """趋势特征表：从已收盘日线（okx_data.candles 现有缓存/节流路径，一次取回 ≥300 根）计算。
     与 manager.market_ctx 的 5/20 日涨跌幅、ATR、20 日高低同源同口径，渲染时从 mk 取。
@@ -464,6 +536,11 @@ def features(inst: str) -> dict:
     out["hi_3d"] = round(float(h.tail(3).max()), 4)
     out["lo_3d"] = round(float(l.tail(3).min()), 4)
     out["recent_closes"] = [round(float(x), 4) for x in c.tail(7)]
+    # 反弹/回落结构（2026-12-19 大师修订版）：纯数据、两侧对称、无门无评分，fail-soft
+    try:
+        out.update(rebound_structure(d))
+    except Exception:
+        out.update({k: None for k in _REBOUND_KEYS})
     try:
         out.update(weekly_features(d))
     except Exception:   # weekly_features 本应绝不抛异常，此处再兜一层：周线绝不拖垮特征表
@@ -477,6 +554,12 @@ def features(inst: str) -> dict:
                     "h4_swing_low_time": None, "h4_bars": 0, "h4_missing": True,
                     "h4_swing_high_prev": None, "h4_swing_high_prev_time": None,
                     "h4_swing_low_prev": None, "h4_swing_low_prev_time": None})
+    # 4H 波段相对变化（摆动点沿用 swing_points 枢轴算法：左右各 H4_PIVOT_SIDE 根严格极值、
+    # 右侧走完才确认；此处只算最新 vs 上一个已确认枢轴的变化%，纯数据）
+    for _side in ("high", "low"):
+        _cur, _prev = out.get(f"h4_swing_{_side}"), out.get(f"h4_swing_{_side}_prev")
+        out[f"h4_swing_{_side}_vs_prev_pct"] = (
+            round((_cur / _prev - 1) * 100, 2) if _cur and _prev else None)
     try:
         out.update(flow_features(inst))
     except Exception:   # flow_features 本应绝不抛异常，此处再兜一层：资金面绝不拖垮特征表
@@ -568,7 +651,32 @@ def feature_block(feat, mk) -> str:
             f"ATR14 {mkn('atr14')} ({f.get('bars', '?')} closed daily bars); "
             f"volume: latest-day z {_num(f.get('vol_z_last'))}, 5d max z {_num(f.get('vol_z_max5'))} "
             f"(vs prior-20d mean/std), last close move {_num(f.get('last_chg_atr'))}xATR14; "
-            + _weekly_seg(f) + "; " + _h4_seg(f) + "; " + _flow_seg(f) + _recent_seg(f))
+            + _weekly_seg(f) + "; " + _h4_seg(f) + "; " + _flow_seg(f) + _rebound_seg(f) + _recent_seg(f))
+
+
+
+def _rebound_seg(f) -> str:
+    """反弹/回落结构渲染（2026-12-19 大师修订版）：紧凑英文、两侧对称、缺失逐项 n/a，
+    只陈述事实数值，不含方向判断词。旧记录无此字段时整段 n/a，格式定死不随场次变。"""
+    def held(v):
+        return "n/a" if v is None else ("yes" if v else "no")
+    def days(v):
+        return "n/a" if v is None else f"{v}d ago"
+    def streak(v):
+        return "n/a" if v is None else str(v)
+    vr = f.get("vol_ratio_1d")
+    return ("; rebound structure (code, closed daily bars): "
+            f"{_pct(f.get('rebound_from_lo20_pct'))} from 20d low {_num(f.get('range_lo20'))} "
+            f"({days(f.get('days_since_lo20'))}, attempt low held {held(f.get('attempt_low_held'))}), "
+            f"retraced {_pct(f.get('retrace_of_prior_decline_pct'))} of prior decline; "
+            f"{_pct(f.get('drawdown_from_hi20_pct'))} from 20d high {_num(f.get('range_hi20'))} "
+            f"({days(f.get('days_since_hi20'))}, attempt high held {held(f.get('attempt_high_held'))}), "
+            f"retraced {_pct(f.get('retrace_of_prior_advance_pct'))} of prior advance; "
+            f"up-closes streak {streak(f.get('up_closes_streak'))}, "
+            f"down-closes streak {streak(f.get('down_closes_streak'))}; "
+            f"4H swing high vs prior {_pct(f.get('h4_swing_high_vs_prev_pct'))}, "
+            f"swing low vs prior {_pct(f.get('h4_swing_low_vs_prev_pct'))}; "
+            f"vol vs prior day {'n/a' if vr is None else f'{vr:.2f}x'}")
 
 
 def _recent_seg(f) -> str:

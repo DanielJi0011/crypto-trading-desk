@@ -698,3 +698,92 @@ def test_feature_block_v3_segments():
     assert "funding 8h -0.2000%" in s and "pctile 3" in s and "OI $2.00B" in s and "5d chg -12.50%" in s
     s2 = RJ.feature_block(dict(FEAT), dict(MK))
     assert "MISSING this run (fetch failed)" in s2 and "forced_flow_exhaustion NOT citable this run" in s2
+
+
+# ---- 反弹/回落结构（2026-12-19 大师修订版：只给数据、两侧对称、无门无评分）----
+def _df_hlc(highs, lows, closes, vols=None):
+    """生产形状日线夹具：与 okx_data.candles 返回同列（Date/Open/High/Low/Close/Volume/VolumeUSDT/ts）。"""
+    n = len(closes)
+    return pd.DataFrame({"Date": pd.date_range("2026-01-01", periods=n, freq="D"),
+                         "Open": closes, "High": highs, "Low": lows, "Close": closes,
+                         "Volume": vols or [1.0] * n, "VolumeUSDT": [1.0] * n,
+                         "ts": list(range(n))})
+
+
+def test_rebound_structure_rebound_shape():
+    # 260 根：前 240 根走平 100；近 20 根先跌到低 80（窗口第 16 根，距今 3 天）再连涨 3 天收 92
+    closes = [100.0] * 240 + [99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 84, 82, 85, 88, 90, 92]
+    highs = [c + 1 for c in closes]
+    lows = [c - 1 for c in closes]
+    lows[-4] = 80.0                      # lo20=80，出现在距今 3 根
+    highs[-20] = 100.0                   # lo20 之前的高 = 100（窗口首根 99+1）
+    vols = [1.0] * 259 + [2.5]
+    r = RJ.rebound_structure(_df_hlc(highs, lows, closes, vols))
+    assert r["range_lo20"] == 80.0 and r["rebound_from_lo20_pct"] == 15.0        # 92/80-1
+    assert r["retrace_of_prior_decline_pct"] == 60.0                             # (92-80)/(100-80)
+    assert r["days_since_lo20"] == 3 and r["attempt_low_held"] is True
+    assert r["up_closes_streak"] == 4 and r["down_closes_streak"] == 0
+    assert r["vol_ratio_1d"] == 2.5
+    # 对称侧：hi20=100 在窗口首根（距今 19 天），其前无低 → 前涨回吐 None
+    assert r["range_hi20"] == 100.0 and r["drawdown_from_hi20_pct"] == -8.0
+    assert r["days_since_hi20"] == 19 and r["attempt_high_held"] is True
+    assert r["retrace_of_prior_advance_pct"] is None
+
+
+def test_rebound_structure_drawdown_shape_symmetric():
+    # 镜像：近 20 根先涨到高 120（距今 3 天）再连跌 3 天收 108
+    closes = [100.0] * 240 + [101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 116, 118, 115, 112, 110, 108]
+    highs = [c + 1 for c in closes]
+    lows = [c - 1 for c in closes]
+    highs[-4] = 120.0                    # hi20=120，距今 3 根
+    lows[-20] = 100.0                    # hi20 之前的低 = 100
+    r = RJ.rebound_structure(_df_hlc(highs, lows, closes))
+    assert r["range_hi20"] == 120.0 and r["drawdown_from_hi20_pct"] == -10.0     # 108/120-1
+    assert r["retrace_of_prior_advance_pct"] == 60.0                             # (120-108)/(120-100)
+    assert r["days_since_hi20"] == 3 and r["attempt_high_held"] is True
+    assert r["down_closes_streak"] == 4 and r["up_closes_streak"] == 0
+    assert r["range_lo20"] == 100.0 and r["rebound_from_lo20_pct"] == 8.0
+    assert r["days_since_lo20"] == 19 and r["retrace_of_prior_decline_pct"] is None
+
+
+def test_rebound_structure_missing_and_render_na():
+    r = RJ.rebound_structure(_df([100.0] * 10))          # 不足 20 根 → 全 None 不抛异常
+    assert all(v is None for v in r.values())
+    assert RJ.rebound_structure(None)["rebound_from_lo20_pct"] is None
+    s = RJ.feature_block(dict(FEAT), dict(MK))            # 旧记录无新字段 → 整段 n/a
+    assert "rebound structure (code, closed daily bars): n/a from 20d low n/a" in s
+    assert "attempt low held n/a" in s and "vol vs prior day n/a" in s
+    feat = dict(FEAT, range_lo20=80.0, range_hi20=100.0, rebound_from_lo20_pct=15.0,
+                drawdown_from_hi20_pct=-8.0, retrace_of_prior_decline_pct=60.0,
+                retrace_of_prior_advance_pct=None, days_since_lo20=3, attempt_low_held=True,
+                days_since_hi20=19, attempt_high_held=True, up_closes_streak=3,
+                down_closes_streak=0, vol_ratio_1d=2.5,
+                h4_swing_high_vs_prev_pct=1.25, h4_swing_low_vs_prev_pct=-0.5)
+    s2 = RJ.feature_block(feat, dict(MK))
+    assert "+15.00% from 20d low 80 (3d ago, attempt low held yes)" in s2
+    assert "retraced +60.00% of prior decline" in s2
+    assert "-8.00% from 20d high 100 (19d ago, attempt high held yes)" in s2
+    assert "up-closes streak 3, down-closes streak 0" in s2
+    assert "4H swing high vs prior +1.25%, swing low vs prior -0.50%" in s2
+    assert "vol vs prior day 2.50x" in s2
+    for banned in ("bullish", "bearish", "reversal"):
+        assert banned not in s2.split("rebound structure")[1].split("last-3d")[0]
+
+
+def test_features_includes_rebound_and_h4_vs_prev(monkeypatch):
+    closes = [100.0] * 240 + [99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 84, 82, 85, 88, 90, 92]
+    daily = _df(closes)
+    # 4H 夹具：两个已确认枢轴高（110→121，+10%）与枢轴低（90→81，-10%），左右各 SIDE 根严格极值
+    h4c = [100.0] * 40
+    h4h = [101.0] * 40
+    h4l = [99.0] * 40
+    h4h[10], h4h[30] = 110.0, 121.0
+    h4l[10], h4l[30] = 90.0, 81.0
+    h4 = _df_hlc(h4h, h4l, h4c)
+    monkeypatch.setattr(okx_data, "candles",
+                        lambda inst, bar="1Dutc", days=420: daily if bar == "1Dutc" else h4)
+    monkeypatch.setattr(RJ, "flow_features", lambda inst: {"flow_missing": True})
+    f = RJ.features("ETH-USDT-SWAP")
+    assert f["rebound_from_lo20_pct"] is not None and f["days_since_lo20"] == 4
+    assert f["up_closes_streak"] == 4 and f["dev_ma20_pct"] is not None   # 既有距 MA20 仍在
+    assert f["h4_swing_high_vs_prev_pct"] == 10.0 and f["h4_swing_low_vs_prev_pct"] == -10.0
